@@ -74,14 +74,19 @@ if ($dirty -gt 0 -and -not $SkipCommit) {
     Write-Host "工作区干净，跳过提交"
 }
 
-& $git push origin main 2>&1 | Select-Object -Last 2
-
+& $git fetch --tags --quiet 2>&1 | Out-Null
 $hasTag = & $git tag -l $tag
 if (-not $hasTag) {
     & $git tag -a $tag -m "MirrorDeck $ver"
-    Write-Host "已创建 tag $tag"
+    & $git push origin $tag 2>&1 | Select-Object -Last 2
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "已创建并推送 tag $tag"
+    } else {
+        Write-Host "tag $tag 已在远程存在，跳过"
+    }
+} else {
+    Write-Host "tag $tag 已存在"
 }
-& $git push origin $tag 2>&1 | Select-Object -Last 2
 
 # ---------- 4. GitHub Release ----------
 Add-Type -TypeDefinition @"
