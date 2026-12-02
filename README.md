@@ -9,10 +9,12 @@
 
 ## 下载
 
+安装包都放在 [Releases](https://github.com/1SZZ2ZZ/MirrorDeck/releases) 页，源码仓库里不放二进制。
+
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`release/MirrorDeck-Setup-v1.6.1.exe`](release/MirrorDeck-Setup-v1.6.1.exe) | 安装包，26.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Android 8.0+ | [`release/MirrorDeck-v1.6.1.apk`](release/MirrorDeck-v1.6.1.apk) | 手机端安装包，7.0 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.6.1.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.1/MirrorDeck-Setup-v1.6.1.exe) | 安装包，26.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Android 8.0+ | [`MirrorDeck-v1.6.1.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.1/MirrorDeck-v1.6.1.apk) | 手机端安装包，7.0 MB |
 
 免安装版：运行 `build_pc.bat` 生成的 `dist\pc\MirrorDeck\` 是 onedir 目录，整个拷走双击 `MirrorDeck.exe` 即可用。
 
