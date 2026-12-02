@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MirrorDeck</string>
+    <string name="accessibility_label">MirrorDeck · 反向控制</string>
+    <string name="accessibility_desc">允许电脑端的鼠标点击与按键事件注入到本机，用于反向控制。不读取屏幕内容。</string>
+
+    <string name="scan_title">扫一扫</string>
+    <string name="scan_back">返回</string>
+    <string name="scan_hint">对准电脑上的二维码，可自动识别</string>
+    <string name="scan_hint_moving">正在识别…</string>
+    <string name="scan_torch">手电筒</string>
+    <string name="scan_torch_hint">轻触照亮</string>
+    <string name="scan_torch_on">轻触关闭</string>
+    <string name="scan_need_camera">需要相机权限才能扫码</string>
+</resources>

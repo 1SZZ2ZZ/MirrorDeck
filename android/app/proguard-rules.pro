@@ -1,0 +1,2 @@
+-dontwarn com.google.zxing.**
+-keep class com.yingchuang.cast.** { *; }

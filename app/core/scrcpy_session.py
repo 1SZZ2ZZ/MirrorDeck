@@ -1,0 +1,333 @@
+"""scrcpy 会话：参数拼装、进程管理、窗口内嵌与运行日志。"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import os
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from . import tools
+
+GWL_STYLE = -16
+WS_CHILD = 0x40000000
+WS_CAPTION = 0x00C00000
+WS_THICKFRAME = 0x00040000
+WS_POPUP = 0x80000000
+WS_VISIBLE = 0x10000000
+SW_SHOW = 5
+
+
+def build_args(
+    serial: str,
+    hd: dict,
+    perms: dict,
+    title: str,
+    max_side: int,
+    record_path: Path | None = None,
+) -> list[str]:
+    args: list[str] = ["--serial", serial, f"--window-title={title}"]
+    if max_side > 0:
+        args += ["--max-size", str(max_side)]
+    args += ["--max-fps", str(int(hd.get("fps", 30)))]
+    args += ["--video-bit-rate", f"{int(hd.get('bitrate_mbps', 16))}M"]
+    args += ["--video-codec", str(hd.get("codec", "h264"))]
+    if not perms.get("audio", True):
+        args += ["--no-audio"]
+    if not perms.get("control", True):
+        args += ["--no-control"]
+    if not perms.get("clipboard", True):
+        # scrcpy 默认开启剪贴板自动同步，只有关闭时才需要显式参数
+        args += ["--no-clipboard-autosync"]
+    if record_path:
+        args += ["--record", str(record_path)]
+    args += ["--window-borderless"]
+    return args
+
+
+class ScrcpySession(QObject):
+    log = Signal(str)
+    started = Signal()
+    stopped = Signal(int)
+    stats = Signal(float)  # fps
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.proc: subprocess.Popen | None = None
+        self.title = ""
+        self._buf = ""
+        self._embed_hwnd: int | None = None
+        self._last_stat = 0.0
+
+    # --------------------------------------------------------------- state
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    # --------------------------------------------------------------- start
+    def start(
+        self,
+        serial: str,
+        hd: dict,
+        perms: dict,
+        max_side: int,
+        title: str,
+        record_path: Path | None = None,
+    ) -> tuple[bool, str]:
+        exe = tools.locate_scrcpy()
+        if exe is None:
+            return False, "未找到 scrcpy.exe"
+        adb = tools.locate_adb()
+        if adb is None:
+            return False, "未找到 adb.exe"
+        self.title = title
+        args = build_args(serial, hd, perms, title, max_side, record_path)
+        env = os.environ.copy()
+        env["ADB"] = str(adb)
+        cmd = [str(exe)] + args
+        self.log.emit("$ scrcpy " + " ".join(args))
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                cwd=str(exe.parent),
+                env=env,
+                creationflags=tools.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+        except OSError as exc:
+            self.proc = None
+            return False, str(exc)
+        self.started.emit()
+        self._spawn_reader(self.proc)
+        return True, ""
+
+    # ---------------------------------------------------------------- pump
+    def _spawn_reader(self, proc: subprocess.Popen) -> None:
+        """stdout 必须在后台线程里读。
+
+        以前是在主线程 `while True: readline()`，scrcpy 只要没吐新行就永远阻塞，
+        界面直接假死——插上线点连接就“卡到无响应”的根因就是这里。
+        """
+        th = threading.Thread(target=self._read_stream, args=(proc,), daemon=True, name="scrcpy-stdout")
+        th.start()
+
+    def _read_stream(self, proc: subprocess.Popen) -> None:
+        try:
+            for raw in proc.stdout or ():
+                text = raw.decode("utf-8", "replace").strip()
+                if not text:
+                    continue
+                self._buf = (self._buf + " " + text)[-600:]
+                self.log.emit(text)
+                m = re.search(r"fps:\s*([\d.]+)", text)
+                if m:
+                    try:
+                        self.stats.emit(float(m.group(1)))
+                    except ValueError:
+                        pass
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                code = proc.wait(timeout=2)
+            except Exception:
+                code = proc.poll()
+            if code is None:
+                code = -1
+            elif code > 2**31 - 1:  # Windows 的异常退出码是无符号的，直接 emit 会溢出
+                code -= 2**32
+            if self.proc is proc:  # stop() 主动清空的就不再报“意外停止”
+                self.proc = None
+                self._embed_hwnd = None
+                self.stopped.emit(code)
+
+    def _pump(self) -> None:
+        if self.proc is not None:
+            self._spawn_reader(self.proc)
+
+    def stop(self) -> None:
+        if not self.proc:
+            return
+        proc, self.proc = self.proc, None
+        self._embed_hwnd = None
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        # 收尸也放后台：以前在主线程 sleep 轮询最多 3 秒，断开时会卡一下
+        threading.Thread(target=_reap, args=(proc,), daemon=True, name="scrcpy-reap").start()
+
+
+def _find_window(title: str) -> int:
+    """按标题找窗口。restype 必须显式设成 HWND，否则 64 位句柄会被截成 32 位。"""
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.restype = wt.HWND
+    user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+    try:
+        hwnd = user32.FindWindowW(None, title)
+    except Exception:
+        return 0
+    return int(hwnd or 0)
+
+
+def _reap(proc: subprocess.Popen) -> None:
+    """后台等进程退出，3 秒还不走就强杀。"""
+    try:
+        proc.wait(timeout=3)
+        return
+    except Exception:
+        pass
+    try:
+        proc.kill()
+        proc.wait(timeout=2)
+    except Exception:
+        pass
+
+
+class WindowEmbedder(QObject):
+    """把 scrcpy 的 SDL 窗口挂进 Qt 控件里，实现“画面就在界面中”。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.hwnd: int | None = None
+        self.host: int | None = None
+        self._old_style: int | None = None
+        self._aspect: float = 0.0
+        self._pending: tuple[str, object, float, object] | None = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(120)
+        self._timer.timeout.connect(self._poll_window)
+
+    def attach_async(self, title: str, host_widget, timeout: float = 6.0, on_done=None) -> None:
+        """异步等 scrcpy 窗口出现再挂进来。
+
+        同步版会 sleep 轮询好几秒，主线程一起冻住；这里改成定时器轮询。
+        """
+        if os.name != "nt":
+            if on_done:
+                on_done(False)
+            return
+        self._pending = (title, host_widget, time.time() + timeout, on_done)
+        self._timer.start()
+
+    def _poll_window(self) -> None:
+        if not self._pending:
+            self._timer.stop()
+            return
+        title, host_widget, deadline, on_done = self._pending
+        hwnd = _find_window(title)
+        if hwnd:
+            self._timer.stop()
+            self._pending = None
+            ok = self._attach_hwnd(int(hwnd), host_widget)
+            if on_done:
+                on_done(ok)
+        elif time.time() > deadline:
+            self._timer.stop()
+            self._pending = None
+            if on_done:
+                on_done(False)
+
+    def cancel(self) -> None:
+        self._timer.stop()
+        self._pending = None
+
+    def attach(self, title: str, host_widget, timeout: float = 8.0) -> bool:
+        if os.name != "nt":
+            return False
+        t0 = time.time()
+        hwnd = 0
+        while time.time() - t0 < timeout:
+            hwnd = _find_window(title)
+            if hwnd:
+                break
+            time.sleep(0.12)
+        if not hwnd:
+            return False
+        return self._attach_hwnd(int(hwnd), host_widget)
+
+    def _attach_hwnd(self, hwnd: int, host_widget) -> bool:
+        user32 = ctypes.windll.user32
+        host = int(host_widget.winId())
+        style = user32.GetWindowLongW(wt.HWND(hwnd), GWL_STYLE) & 0xFFFFFFFF
+        self._old_style = style
+        new_style = ((style & ~WS_POPUP & ~WS_CAPTION & ~WS_THICKFRAME) | WS_CHILD | WS_VISIBLE) & 0xFFFFFFFF
+        user32.SetWindowLongW(wt.HWND(hwnd), GWL_STYLE, new_style)
+        if not user32.SetParent(wt.HWND(hwnd), wt.HWND(host)):
+            return False
+        self.hwnd = int(hwnd)
+        self.host = host
+        self._aspect = 0.0
+        user32.ShowWindow(wt.HWND(hwnd), SW_SHOW)
+        cw, ch = self.content_size()
+        if cw > 0 and ch > 0:
+            self._aspect = cw / ch
+        self.resize(host_widget.width(), host_widget.height())
+        return True
+
+    def content_size(self) -> tuple[int, int]:
+        """scrcpy 窗口客户区尺寸，也就是视频流本身的尺寸。"""
+        if not self.hwnd or os.name != "nt":
+            return (0, 0)
+        rc = wt.RECT()
+        try:
+            if ctypes.windll.user32.GetClientRect(wt.HWND(self.hwnd), ctypes.byref(rc)):
+                return (max(0, rc.right - rc.left), max(0, rc.bottom - rc.top))
+        except Exception:
+            pass
+        return (0, 0)
+
+    def resize(self, w: int, h: int, aspect: float | None = None) -> None:
+        """等比放进宿主区域，多出来的地方留黑，绝不能拉伸画面。"""
+        if not self.hwnd or os.name != "nt":
+            return
+        w, h = max(2, int(w)), max(2, int(h))
+        try:
+            if aspect and aspect > 0:
+                # 上游知道手机此刻的真实比例（旋转后窗口自己的客户区已经不可信了）
+                self._aspect = aspect
+            else:
+                cw, ch = self.content_size()
+                if cw > 0 and ch > 0:
+                    a = cw / ch
+                    if self._aspect <= 0 or abs(a / self._aspect - 1.0) > 0.2:
+                        self._aspect = a
+            a = self._aspect
+            if a > 0:
+                if w / h > a:
+                    nw, nh = int(round(h * a)), h
+                else:
+                    nw, nh = w, int(round(w / a))
+            else:
+                nw, nh = w, h
+            x, y = (w - nw) // 2, (h - nh) // 2
+            ctypes.windll.user32.MoveWindow(wt.HWND(self.hwnd), x, y, max(2, nw), max(2, nh), True)
+        except Exception:
+            pass
+
+    def detach(self) -> None:
+        if not self.hwnd or os.name != "nt":
+            return
+        try:
+            user32 = ctypes.windll.user32
+            user32.SetParent(wt.HWND(self.hwnd), None)
+            if self._old_style is not None:
+                user32.SetWindowLongW(wt.HWND(self.hwnd), GWL_STYLE, self._old_style)
+        except Exception:
+            pass
+        self.hwnd = None
+
+
+def parse_fps_line(text: str) -> float | None:
+    m = re.search(r"fps:\s*([\d.]+)", text)
+    if m:
+        try:
+            return float(m.group(1))
+        except ValueError:
+            return None
+    return None

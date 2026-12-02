@@ -1,0 +1,2 @@
+PySide6-Essentials>=6.6.0
+qrcode>=7.4.2
