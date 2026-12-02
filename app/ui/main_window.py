@@ -495,13 +495,22 @@ class MainWindow(QMainWindow):
             self.picture.canvas.set_placeholder("画面窗口已独立打开\n可拖动到任意位置，或在设置中重试内嵌")
             return
         host = self.picture.canvas.set_embed_host()
-        self.embedder.attach_async(title, host, 6.0, self._on_embed_done)
+        # 原生分辨率启动比 1080p 慢：手机要先建 2400p 编码器、PC 再建 D3D 纹理，
+        # 实测窗口要 4–8 秒才出现，原来 6 秒的窗口刚好卡在边上。
+        self.embedder.attach_async(title, host, 12.0, self._on_embed_done)
 
     def _on_embed_done(self, ok: bool) -> None:
         if not ok:
+            # 再等一轮：首帧还没出来时窗口尺寸为 0，也会被当成失败
+            if getattr(self, "_embed_tries", 0) < 2 and self.scrcpy.running():
+                self._embed_tries = getattr(self, "_embed_tries", 0) + 1
+                self.log(f"画面窗口还没出现，再等一轮（第 {self._embed_tries} 次）")
+                QTimer.singleShot(2500, lambda: self._try_embed(self._session_title))
+                return
             self.picture.canvas.set_placeholder("画面窗口已独立打开\n可拖动到任意位置，或在设置中重试内嵌")
             self.toast("未能内嵌画面窗口，已使用独立窗口", "warn")
             return
+        self._embed_tries = 0
         self.cast_page.set_connected(
             True,
             self.device.display_name if self.device else self.serial,

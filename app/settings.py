@@ -128,8 +128,13 @@ class DeviceRecord:
 class Config:
     """全局单例配置，读写 JSON。"""
 
+    # 3：把旧默认（1080p · 30fps · 16Mbps）升到原生 · 32Mbps，见 _migrate_quality
+    CONFIG_VERSION = 3
+
     def __init__(self) -> None:
         self.hd = HDConfig()
+        self.config_version = 0
+        self.hd_migrated = False
         self.watermark = Watermark()
         self.cinema = CinemaConfig()
         self.permissions: dict[str, bool] = {item["key"]: True for item in PERMISSION_ITEMS}
@@ -160,6 +165,11 @@ class Config:
         except Exception:
             return
         self.hd = HDConfig.from_dict(raw.get("hd", {}))
+        try:
+            self.config_version = int(raw.get("config_version", 0) or 0)
+        except (TypeError, ValueError):
+            self.config_version = 0
+        self._migrate_quality()
         self.watermark = Watermark.from_dict(raw.get("watermark", {}))
         self.cinema = CinemaConfig.from_dict(raw.get("cinema", {}))
         perms = raw.get("permissions", {})
@@ -184,6 +194,7 @@ class Config:
 
     def save(self) -> None:
         data = {
+            "config_version": self.CONFIG_VERSION,
             "hd": self.hd.to_dict(),
             "watermark": self.watermark.to_dict(),
             "cinema": self.cinema.to_dict(),
@@ -205,6 +216,26 @@ class Config:
             config_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
         except Exception:
             pass
+
+    # ------------------------------------------------------------- 画质迁移
+    def _migrate_quality(self) -> None:
+        """老配置的默认档是 1080p/16Mbps，原生分辨率一上来就被砍到 866×1920。
+
+        只搬"一帧都没改过"的旧默认（1080p + 16Mbps + ≤30fps），
+        用户自己选过的档位原样保留。
+        """
+        self.config_version = self.config_version or 0
+        if self.config_version >= self.CONFIG_VERSION:
+            return
+        if (
+            self.hd.resolution == "1080p"
+            and self.hd.bitrate_mbps <= 16
+            and self.hd.fps <= 30
+        ):
+            self.hd.resolution = DEFAULT_HD["resolution"]
+            self.hd.bitrate_mbps = DEFAULT_HD["bitrate_mbps"]
+            self.hd_migrated = True
+        self.config_version = self.CONFIG_VERSION
 
     # ------------------------------------------------------------- history
     def touch_device(self, serial: str, name: str, kind: str, model: str = "", ip: str = "") -> None:

@@ -90,6 +90,7 @@ class HDPanel(QWidget):
         super().__init__(parent)
         self._syncing = False
         cfg = CFG.hd
+        self._last_res = cfg.resolution
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -209,7 +210,14 @@ class HDPanel(QWidget):
 
     # ------------------------------------------------------------- 内部
     def _on_change(self) -> None:
-        self.custom_row.setVisible(self.row_res.value() == "custom")
+        res = str(self.row_res.value())
+        changed_res = res != getattr(self, "_last_res", res)
+        self._last_res = res
+        # 切到原生时把码率一起抬起来：原生屏按 16 Mbps 发，等于自己把细节抹平，
+        # 用户看到的正是"选了原生还是糊"。用户手改码率不拦，只在切档那一下抬一次。
+        if changed_res and not self._syncing and res == "native" and int(self.row_bit.value()) < 24:
+            self.row_bit.set_value(32)
+        self.custom_row.setVisible(res == "custom")
         self._refresh_summary()
         if self._syncing:
             return
@@ -242,6 +250,7 @@ class HDPanel(QWidget):
     def _reset(self) -> None:
         self._syncing = True
         try:
+            self._last_res = str(DEFAULT_HD["resolution"])
             self.row_res.set_value(DEFAULT_HD["resolution"])
             self.row_fps.set_value(DEFAULT_HD["fps"])
             self.row_bit.set_value(DEFAULT_HD["bitrate_mbps"])
@@ -269,6 +278,7 @@ class HDPanel(QWidget):
         cfg = CFG.hd
         self._syncing = True
         try:
+            self._last_res = cfg.resolution
             self.row_res.set_value(cfg.resolution)
             self.row_codec.set_value(cfg.codec)
             self.row_fps.set_value(cfg.fps)

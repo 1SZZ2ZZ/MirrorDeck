@@ -38,6 +38,9 @@ def build_args(
     args += ["--max-fps", str(int(hd.get("fps", 30)))]
     args += ["--video-bit-rate", f"{int(hd.get('bitrate_mbps', 16))}M"]
     args += ["--video-codec", str(hd.get("codec", "h264"))]
+    # 编码器出错时 scrcpy 默认会"自动降一档分辨率再试"，画质就这么被悄悄砍掉了。
+    # 我们要的是真清晰：宁可报错让用户看见，也不要无声无息地变糊。
+    args += ["--no-downsize-on-error"]
     if not perms.get("audio", True):
         args += ["--no-audio"]
     else:
@@ -85,6 +88,55 @@ class ScrcpySession(QObject):
             return int(text.splitlines()[-1].strip()) if text else 0
         except Exception:
             return 0
+
+    def _native_panel(self, adb: Path, serial: str) -> tuple[int, int]:
+        """手机当前实际分辨率（`wm size`）。
+
+        注意 Override size：有的机型/ROM 把显示分辨率覆盖过（例如 1224×2700 被覆盖成
+        1088×2400），投屏拿到的是覆盖后的画面，判断有没有缩放必须用这一档，
+        否则日志会把"1:1"误报成"缩到 89%"。
+        """
+        try:
+            proc = tools.run([str(adb), "-s", serial, "shell", "wm", "size"], timeout=4)
+            text = (proc.stdout or b"").decode("utf-8", "replace")
+            m = re.search(r"Override size:\s*(\d+)x(\d+)", text)
+            if m:
+                return int(m.group(1)), int(m.group(2))
+            m = re.search(r"Physical size:\s*(\d+)x(\d+)", text)
+            if m:
+                return int(m.group(1)), int(m.group(2))
+        except Exception:
+            pass
+        return 0, 0
+
+    @staticmethod
+    def _stream_size(native: tuple[int, int], max_side: int) -> tuple[int, int]:
+        """按 scrcpy 的 −−max-size 规则算出发出去的画面尺寸。"""
+        w, h = native
+        if w <= 0 or h <= 0 or max_side <= 0:
+            return w, h
+        long_side = max(w, h)
+        if long_side <= max_side:
+            return w, h
+        scale = max_side / float(long_side)
+        return max(2, int(w * scale) // 2 * 2), max(2, int(h * scale) // 2 * 2)
+
+    def _log_quality(self, native: tuple[int, int], max_side: int, hd: dict) -> None:
+        fps, mbps = int(hd.get("fps", 30)), int(hd.get("bitrate_mbps", 16))
+        codec = str(hd.get("codec", "h264")).upper()
+        if native[0] <= 0:
+            self.log.emit(f"画质：{fps}fps · {mbps} Mbps · {codec}（手机没报屏幕尺寸）")
+            return
+        sw, sh = self._stream_size(native, max_side)
+        if (sw, sh) == native:
+            self.log.emit(f"画质：原生 {native[0]}×{native[1]} · {fps}fps · {mbps} Mbps · {codec}（1:1 不缩放）")
+            return
+        pct = int(round(sw * 100.0 / max(1, native[0])))
+        self.log.emit(
+            f"画质：{sw}×{sh}（手机原生 {native[0]}×{native[1]}，缩到 {pct}%）"
+            f" · {fps}fps · {mbps} Mbps · {codec}"
+        )
+        self.log.emit("想要手机原样的清晰度：设置 → 画质 → 分辨率选「原生」，码率 32 Mbps 起")
 
     # ------------------------------------------------------- 媒体音量兜底
     def _media_volume(self, adb: Path, serial: str) -> tuple[int | None, int]:
@@ -144,6 +196,8 @@ class ScrcpySession(QObject):
         sdk = self._device_sdk(adb, serial)
         audio_source = "playback" if sdk >= 33 else "output"
         args = build_args(serial, hd, perms, title, max_side, record_path, audio_source)
+        native = self._native_panel(adb, serial)
+        self._log_quality(native, max_side, hd)
         if perms.get("audio", True):
             self.log.emit(f"音频通道：{audio_source}（Android SDK {sdk or '未知'}）")
         self._adb, self._serial = adb, serial

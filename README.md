@@ -13,12 +13,12 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.6.2.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.2/MirrorDeck-Setup-v1.6.2.exe) | 安装包，26.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Android 8.0+ | [`MirrorDeck-v1.6.2.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.2/MirrorDeck-v1.6.2.apk) | 手机端安装包，7.0 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.6.3.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.3/MirrorDeck-Setup-v1.6.3.exe) | 安装包，26.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Android 8.0+ | [`MirrorDeck-v1.6.3.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.3/MirrorDeck-v1.6.3.apk) | 手机端安装包，7.0 MB |
 
 免安装版：运行 `build_pc.bat` 生成的 `dist\pc\MirrorDeck\` 是 onedir 目录，整个拷走双击 `MirrorDeck.exe` 即可用。
 
-> 两端版本号需一致（当前 **1.6.2**）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（当前 **1.6.3**）。Android 端包名 `com.yingchuang.cast`。
 
 ![投屏页](docs/screenshots/01-cast.png)
 
@@ -29,6 +29,27 @@
 ---
 
 ## 更新日志
+
+### v1.6.3 — 默认就是原生画质，不再"二次缩小"
+
+- **默认分辨率从 1080p 改成原生**：以前出厂档长边限 1920，1088×2400 的屏先被压成 870×1920，
+  再被压进窗口，两次缩放叠在一起。现在 scrcpy 不再收 `--max-size`，手机按真实屏幕尺寸编码，
+  整个链路只重采样一次。有线、无线同一套默认值。
+- **默认码率 16 → 32 Mbps**：按 0.30 bit/像素/帧算，原生 1088×2400@30 约需 23.5 Mbps。
+  旧码率下静态界面勉强能看，滚动字幕和小号文字边缘必糊。
+- **加 `--no-downsize-on-error`**：scrcpy 默认在编码器报错时悄悄降一档分辨率重试，
+  画质被砍了日志里只有一行 `downsizing`。现在宁可报错让人看见，也不背着用户变糊。
+- **切到「原生」时自动把码率抬到 32**：以前选原生但码率还停在 16，等于自己抹平细节；
+  现在联动一次，用户手动改回去则不拦。
+- **连接日志多一行画质摘要**：`画质：原生 1088×2400 · 30fps · 32 Mbps · H264（1:1 不缩放）`，
+  被缩放时直接写 `缩到 80%` 并提示去改档位；`wm size` 优先读 Override size，
+  避免"屏幕被 ROM 覆盖过"时误判。
+- **老配置自动迁移**：没动过的旧默认（1080p + 16 Mbps + ≤30fps）首次启动自动升到原生 + 32 Mbps；
+  用户选过的档位原样保留。
+- **手机端默认码率 16 → 32 Mbps**，无线通道同样按原生建编码器与虚拟屏。
+- **内嵌等待 6 → 12 秒**：原生 2400p 编码器初始化更慢（实测 4–8 秒），旧超时容易误报"未能内嵌"，
+  失败再补试一轮。
+- 版本 1.6.3（`versionCode 26`）。
 
 ### v1.6.2 — 声音不再被静音吞掉，数据线一键转 Wi-Fi
 
@@ -342,9 +363,9 @@ ffmpeg 不是必须的，但伴侣通道的画面解码、录像编码都依赖�
 
 | 参数 | 选项 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| 分辨率 | 原生 / 1080p / 720p / 480p / 自定义 | 1080p | 限制长边像素，越高越清晰，带宽与手机编码压力越大 |
+| 分辨率 | 原生 / 1080p / 720p / 480p / 自定义 | **原生** | 与手机屏幕 1:1 时文字最锐利；1080p 起才限制长边像素 |
 | 帧率 | 60 / 30 / 24 / 15 fps | 30 fps | 60 适合游戏与视频，30 适合办公演示 |
-| 码率 | 2 / 4 / 8 / 16 / 32 / 50 Mbps | 16 Mbps | 决定细节保留程度，局域网内 16–32 Mbps 足够 |
+| 码率 | 2 / 4 / 8 / 16 / 24 / 32 / 50 Mbps | **32 Mbps** | 0.30 bit/像素/帧：原生 30fps 约需 24 Mbps，取 32 留余量 |
 | 视频编码 | H.264 / H.265 / AV1 | H.264 | H.265 同画质约省 30% 带宽；AV1 只有较新机型支持 |
 
 面板底部实时给出「录像约 X GB/小时 · 局域网带宽建议 ≥ Y Mbps」，改完点「应用到投屏」即可，正在投屏时会按新参数重连一次。

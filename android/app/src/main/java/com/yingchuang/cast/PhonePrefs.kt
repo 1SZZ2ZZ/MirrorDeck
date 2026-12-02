@@ -47,7 +47,7 @@ class PhonePrefs private constructor(private val sp: SharedPreferences) {
         set(v) = sp.edit().putInt("fps", v.coerceIn(10, 60)).apply()
 
     var bitrateMbps: Int
-        get() = sp.getInt("bitrate", 16)
+        get() = sp.getInt("bitrate", 32)
         set(v) = sp.edit().putInt("bitrate", v.coerceIn(2, 50)).apply()
 
     /** h264 / h265 / av1 */

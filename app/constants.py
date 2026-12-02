@@ -13,9 +13,9 @@ class Option:
 
 
 RESOLUTIONS: tuple[Option, ...] = (
-    Option("native", "原生", "跟随手机屏幕分辨率，最清晰，占用带宽与手机编码性能最高。", False),
-    Option("1080p", "1080p", "长边限制 1920 px。清晰度与流畅度均衡，绝大多数场景推荐。", True),
-    Option("720p", "720p", "长边限制 1280 px。网络一般或电脑配置较低时更稳，文字略软。", False),
+    Option("native", "原生", "与手机屏幕 1:1，文字和字幕最锐利；USB 或 5GHz Wi-Fi 用这个。", True),
+    Option("1080p", "1080p", "长边限制 1920 px。带宽吃紧时退这一档，文字会略软。", False),
+    Option("720p", "720p", "长边限制 1280 px。网络一般或电脑配置较低时更稳，文字明显发软。", False),
     Option("480p", "480p", "长边限制 854 px。弱网、远程或只做监控示意时使用。", False),
     Option("custom", "自定义", "手动指定长边像素（320 – 2160）。", False),
 )
@@ -30,10 +30,11 @@ FRAMERATES: tuple[Option, ...] = (
 BITRATES: tuple[Option, ...] = (
     Option(2, "2 Mbps", "仅够 480p 文字类画面，动作会明显糊。", False),
     Option(4, "4 Mbps", "720p 轻量场景，弱网可用。", False),
-    Option(8, "8 Mbps", "720p60 / 1080p30 入门码率。", False),
-    Option(16, "16 Mbps", "1080p30 的推荐档位，细节与带宽的平衡点。", True),
-    Option(32, "32 Mbps", "1080p60 或原生分辨率，局域网内使用。", False),
-    Option(50, "50 Mbps", "近无损，需要千兆局域网或有线连接。", False),
+    Option(8, "8 Mbps", "720p60 / 1080p30 入门码率，细节会丢。", False),
+    Option(16, "16 Mbps", "1080p30 的旧默认档；原生分辨率下偏紧，文字边缘会发虚。", False),
+    Option(24, "24 Mbps", "1080p60 或小尺寸原生屏的起步档。", False),
+    Option(32, "32 Mbps", "原生分辨率 30fps 的推荐档，也是现在的默认值。", True),
+    Option(50, "50 Mbps", "近无损，需要千兆局域网或数据线；画面最实。", False),
 )
 
 CODECS: tuple[Option, ...] = (
@@ -78,20 +79,34 @@ PERMISSION_ITEMS: tuple[dict, ...] = (
 )
 
 BITRATE_HINT = {
-    480: "建议 2 – 4 Mbps",
-    720: "建议 4 – 8 Mbps",
-    1080: "建议 8 – 16 Mbps",
-    1440: "建议 16 – 32 Mbps",
-    2160: "建议 32 – 50 Mbps",
+    480: "建议 4 – 8 Mbps",
+    720: "建议 8 – 16 Mbps",
+    1080: "建议 16 – 32 Mbps",
+    1440: "建议 24 – 40 Mbps",
+    2160: "建议 40 – 50 Mbps",
 }
 
 DEFAULT_HD = {
-    "resolution": "1080p",
+    "resolution": "native",
     "custom_side": 1440,
     "fps": 30,
-    "bitrate_mbps": 16,
+    "bitrate_mbps": 32,
     "codec": "h264",
 }
+
+
+def recommend_bitrate(width: int, height: int, fps: int = 30, max_mbps: int = 50) -> int:
+    """按像素吞吐推荐码率：约 0.30 bit/像素/帧，再向上取到常见档位。
+
+    H.264 在 0.25 bit/px 以下时，滚动文字和字幕边缘就开始发虚；
+    原生分辨率如果还按 1080p 的 16 Mbps 发，等于把清晰度白白扔掉。
+    """
+    w, h = max(1, int(width)), max(1, int(height))
+    need = w * h * max(1, int(fps)) * 0.30 / 1_000_000
+    for step in (8, 16, 24, 32, 50):
+        if need <= step:
+            return min(step, max_mbps)
+    return max_mbps
 
 
 def max_side_of(resolution: str, custom_side: int = 1440) -> int:
