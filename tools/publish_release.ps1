@@ -74,6 +74,8 @@ if ($dirty -gt 0 -and -not $SkipCommit) {
     Write-Host "工作区干净，跳过提交"
 }
 
+& $git push origin main 2>&1 | Select-Object -Last 2
+
 & $git fetch --tags --quiet 2>&1 | Out-Null
 $hasTag = & $git tag -l $tag
 if (-not $hasTag) {
