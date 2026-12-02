@@ -131,7 +131,14 @@ $h = @{
     "User-Agent"           = "MirrorDeck-publish"
 }
 
-$note = @"
+$notesFile = Join-Path $root "docs\release-notes-v$ver.md"
+if (Test-Path $notesFile) {
+    $note = [System.IO.File]::ReadAllText($notesFile, [System.Text.Encoding]::UTF8)
+    $han = [regex]::Matches($note, "[\u4e00-\u9fff]").Count
+    Write-Host "Release 说明: docs\release-notes-v$ver.md（$han 字）"
+} else {
+    Write-Host "未找到 docs\release-notes-v$ver.md，使用简短说明"
+    $note = @"
 ## 下载
 
 | 平台 | 文件 |
@@ -141,6 +148,7 @@ $note = @"
 
 两端版本号需一致（当前 $ver）。
 "@
+}
 
 $payload = @{
     tag_name         = $tag
