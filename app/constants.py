@@ -94,19 +94,14 @@ DEFAULT_HD = {
     "codec": "h264",
 }
 
-
-def recommend_bitrate(width: int, height: int, fps: int = 30, max_mbps: int = 50) -> int:
-    """按像素吞吐推荐码率：约 0.30 bit/像素/帧，再向上取到常见档位。
-
-    H.264 在 0.25 bit/px 以下时，滚动文字和字幕边缘就开始发虚；
-    原生分辨率如果还按 1080p 的 16 Mbps 发，等于把清晰度白白扔掉。
-    """
-    w, h = max(1, int(width)), max(1, int(height))
-    need = w * h * max(1, int(fps)) * 0.30 / 1_000_000
-    for step in (8, 16, 24, 32, 50):
-        if need <= step:
-            return min(step, max_mbps)
-    return max_mbps
+# 手机编码器 configure 不过、或者一帧都出不来时的保命档。
+# 注意它和 DEFAULT_HD 不是一回事：默认档追求清晰，保命档追求"一定能出画面"。
+SAFE_HD = {
+    "resolution": "1080p",
+    "fps": 30,
+    "bitrate_mbps": 16,
+    "codec": "h264",
+}
 
 
 def max_side_of(resolution: str, custom_side: int = 1440) -> int:

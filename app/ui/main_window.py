@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..constants import hd_summary, max_side_of
+from ..constants import SAFE_HD, hd_summary, max_side_of
 from ..core import tools
 from ..core import logbook
 from ..core.adb import ADB, Device
@@ -777,7 +777,12 @@ class MainWindow(QMainWindow):
             heavy = replace(CFG.hd)
             from ..settings import HDConfig as _HD
 
-            safe = _HD()
+            safe = _HD(
+                resolution=SAFE_HD["resolution"],
+                fps=SAFE_HD["fps"],
+                bitrate_mbps=SAFE_HD["bitrate_mbps"],
+                codec=SAFE_HD["codec"],
+            )
             if heavy != safe:
                 CFG.hd = safe
                 CFG.save()
@@ -828,7 +833,12 @@ class MainWindow(QMainWindow):
             # 下次连的时候不会再撞同一堵墙
             from ..settings import HDConfig as _HD
 
-            safe = _HD()
+            safe = _HD(
+                resolution=SAFE_HD["resolution"],
+                fps=SAFE_HD["fps"],
+                bitrate_mbps=SAFE_HD["bitrate_mbps"],
+                codec=SAFE_HD["codec"],
+            )
             if CFG.hd != safe:
                 heavy = replace(CFG.hd)
                 CFG.hd = safe
