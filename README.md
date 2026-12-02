@@ -606,3 +606,18 @@ build-apk.bat
 - 电脑端「无线配对」页新增「给手机发文件」；手机点暂停时电脑端不再误判为画面卡死。
 - App 内部底图换成用户给的水下壁纸（启动图标保持深墨蓝底 + 蓝色图形，不用插画）。
 
+
+---
+
+## 构建与发版
+
+| 命令 | 作用 |
+| --- | --- |
+| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（86.7 MB）+ `dist\MirrorDeck-PC-v1.6.1.zip` |
+| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.1.exe`（26.2 MB） |
+| `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传两个安装包；加 `-DryRun` 只看计划不动远程 |
+
+发版前把版本号改在两处：`app/paths.py` 的 `VERSION` 与 `android/app/build.gradle.kts` 的 `versionName`，
+脚本会校验两者一致，不一致直接退出。
+
+PC 端构建产物是 onedir 而非 onefile，避免每次启动解压 87 MB；`tools/slim_pack.py` 负责砍掉用不到的 Qt 模块与重复 DLL。
