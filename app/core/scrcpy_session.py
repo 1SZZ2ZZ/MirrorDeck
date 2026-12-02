@@ -30,6 +30,7 @@ def build_args(
     title: str,
     max_side: int,
     record_path: Path | None = None,
+    audio_source: str = "output",
 ) -> list[str]:
     args: list[str] = ["--serial", serial, f"--window-title={title}"]
     if max_side > 0:
@@ -39,6 +40,11 @@ def build_args(
     args += ["--video-codec", str(hd.get("codec", "h264"))]
     if not perms.get("audio", True):
         args += ["--no-audio"]
+    else:
+        # output      → 转发整机输出，手机这一路不出声（Android 12 及以下只有这一种）
+        # playback    → Android 13+ 才有，采集点在系统音量之前，手机静音也不影响电脑
+        # 两种都是 scrcpy 默认把手机静音、退出时自己还原
+        args += [f"--audio-source={audio_source}"]
     if not perms.get("control", True):
         args += ["--no-control"]
     if not perms.get("clipboard", True):
@@ -63,10 +69,60 @@ class ScrcpySession(QObject):
         self._buf = ""
         self._embed_hwnd: int | None = None
         self._last_stat = 0.0
+        self._adb: Path | None = None
+        self._serial = ""
+        self._vol_restore: int | None = None
 
     # --------------------------------------------------------------- state
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
+
+    def _device_sdk(self, adb: Path, serial: str) -> int:
+        """读手机的 API 等级：playback 音频源只有 Android 13（SDK 33）以上才有。"""
+        try:
+            proc = tools.run([str(adb), "-s", serial, "shell", "getprop", "ro.build.version.sdk"], timeout=4)
+            text = (proc.stdout or b"").decode("utf-8", "replace").strip()
+            return int(text.splitlines()[-1].strip()) if text else 0
+        except Exception:
+            return 0
+
+    # ------------------------------------------------------- 媒体音量兜底
+    def _media_volume(self, adb: Path, serial: str) -> tuple[int | None, int]:
+        try:
+            proc = tools.run(
+                [str(adb), "-s", serial, "shell", "cmd media_session volume --stream 3 --get"], timeout=4
+            )
+            text = (proc.stdout or b"").decode("utf-8", "replace")
+            m = re.search(r"volume is (\d+) in range \[0\.\.(\d+)\]", text)
+            if m:
+                return int(m.group(1)), int(m.group(2))
+        except Exception:
+            pass
+        return None, 0
+
+    def _set_media_volume(self, adb: Path, serial: str, value: int) -> None:
+        try:
+            tools.run(
+                [str(adb), "-s", serial, "shell", f"cmd media_session volume --stream 3 --set {value}"], timeout=4
+            )
+        except Exception:
+            pass
+
+    def _prepare_volume(self, adb: Path, serial: str) -> int | None:
+        """音量为 0 时临时抬到中间档，返回需要在断开后还原的值。"""
+        vol, vmax = self._media_volume(adb, serial)
+        if vol is None or vmax <= 0 or vol > 0:
+            return None
+        target = max(1, vmax // 2)
+        self._set_media_volume(adb, serial, target)
+        self.log.emit(f"手机媒体音量为 0，投屏期间临时提到 {target}/{vmax}，断开后还原")
+        return 0
+
+    def _restore_volume(self) -> None:
+        if self._vol_restore is None or self._adb is None:
+            return
+        value, self._vol_restore = self._vol_restore, None
+        self._set_media_volume(self._adb, self._serial, value)
 
     # --------------------------------------------------------------- start
     def start(
@@ -85,7 +141,16 @@ class ScrcpySession(QObject):
         if adb is None:
             return False, "未找到 adb.exe"
         self.title = title
-        args = build_args(serial, hd, perms, title, max_side, record_path)
+        sdk = self._device_sdk(adb, serial)
+        audio_source = "playback" if sdk >= 33 else "output"
+        args = build_args(serial, hd, perms, title, max_side, record_path, audio_source)
+        if perms.get("audio", True):
+            self.log.emit(f"音频通道：{audio_source}（Android SDK {sdk or '未知'}）")
+        self._adb, self._serial = adb, serial
+        if perms.get("audio", True) and sdk < 33:
+            # Android 12 及以下只能采整机输出（output），媒体音量为 0 时电脑端会完全没声。
+            # 投屏期间临时抬到中间档，设备经 scrcpy 路由本来就不出声，断开再还原 0。
+            self._vol_restore = self._prepare_volume(adb, serial)
         env = os.environ.copy()
         env["ADB"] = str(adb)
         cmd = [str(exe)] + args
@@ -145,6 +210,7 @@ class ScrcpySession(QObject):
                 self.proc = None
                 self._embed_hwnd = None
                 self.stopped.emit(code)
+            self._restore_volume()
 
     def _pump(self) -> None:
         if self.proc is not None:
@@ -159,6 +225,7 @@ class ScrcpySession(QObject):
             proc.terminate()
         except Exception:
             pass
+        self._restore_volume()
         # 收尸也放后台：以前在主线程 sleep 轮询最多 3 秒，断开时会卡一下
         threading.Thread(target=_reap, args=(proc,), daemon=True, name="scrcpy-reap").start()
 

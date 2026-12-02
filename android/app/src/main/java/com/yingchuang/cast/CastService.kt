@@ -295,6 +295,15 @@ class CastService : Service() {
         createChannel()
         measureScreen()
         val p = PhonePrefs.of(this)
+        // 上次进程被杀可能把音量留在 0，这里先还原再开新会话
+        runCatching {
+            val stale = p.castSavedVolume
+            if (stale >= 0) {
+                val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, stale, 0)
+                p.castSavedVolume = -1
+            }
+        }
         sidePx = p.sidePx()
         fps = p.fps
         bitrate = p.bitrateMbps * 1_000_000
@@ -838,16 +847,47 @@ class CastService : Service() {
     private fun startAudio() {
         val proj = projection ?: return
         val client = net ?: return
+        mutePhoneForCast()
         audio = AudioCapture(client, { proj }, { audioAllowed() }).also { it.start() }
     }
 
-    /** 手机处于静音/震动且用户没勾"静音也出声"时，不往电脑送音频。 */
-    private fun audioAllowed(): Boolean {
-        if (PhonePrefs.of(this).audioWhenMuted) return true
-        return runCatching {
+    /**
+     * 采集点在系统音量之前（AudioPlaybackCapture 抓的是 app 播放流），
+     * 所以手机这一路静音不会影响送到电脑的声音，不用再做"静音就不发"的判断。
+     */
+    private fun audioAllowed(): Boolean = true
+
+    // -------------------------------------------------------------- 手机静音
+    private var savedMusicVolume = -1
+    private var phoneMuted = false
+
+    /** 投屏期间把手机媒体音量压到 0；断开时还原成投屏前的值。 */
+    private fun mutePhoneForCast() {
+        if (savedMusicVolume >= 0) return
+        val p = PhonePrefs.of(this)
+        if (!p.mutePhoneOnCast) return
+        runCatching {
             val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-            am.ringerMode == android.media.AudioManager.RINGER_MODE_NORMAL
-        }.getOrDefault(true)
+            val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            savedMusicVolume = cur
+            p.castSavedVolume = cur
+            am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 0, 0)
+            phoneMuted = true
+        }
+    }
+
+    private fun restorePhoneVolume() {
+        val p = PhonePrefs.of(this)
+        val target = if (savedMusicVolume >= 0) savedMusicVolume else p.castSavedVolume
+        if (target >= 0) {
+            runCatching {
+                val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
+            }
+        }
+        savedMusicVolume = -1
+        phoneMuted = false
+        runCatching { p.castSavedVolume = -1 }
     }
 
     // ------------------------------------------------------------ 短信 / 相册
@@ -1571,6 +1611,7 @@ class CastService : Service() {
         net?.close()
         net = null
         releaseWakeLock()
+        restorePhoneVolume()
         stopRotationWatch()
         runCatching { projection?.stop() }
         projection = null

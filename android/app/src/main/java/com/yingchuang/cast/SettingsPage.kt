@@ -106,10 +106,10 @@ class SettingsPage(act: MainActivity) : TabPage(act) {
         col.addView(groupTitle("声音"))
         val sound = Ui.card(act, 16, 6)
         sound.addView(Ui.row(
-            act, "手机静音也出声", "音频采集在静音之前，手机按静音键不影响电脑",
-            switch(prefs.audioWhenMuted) { on ->
-                prefs.audioWhenMuted = on
-                act.toast(if (on) "电脑端会继续有声音" else "已关：手机静音时电脑端也静音")
+            act, "投屏时手机静音", "声音照常送到电脑，断开投屏后自动恢复原来的音量",
+            switch(prefs.mutePhoneOnCast) { on ->
+                prefs.mutePhoneOnCast = on
+                act.toast(if (on) "投屏时手机会静音，断开自动恢复" else "投屏时手机照常出声")
             },
         ))
         col.addView(sound)

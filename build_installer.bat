@@ -33,7 +33,12 @@ echo [2/3] 修正语言文件编码...
 powershell -NoProfile -Command "& { $p = 'installer\ChineseSimplified.isl'; $r = (Resolve-Path $p); $t = [IO.File]::ReadAllText($r, [Text.Encoding]::UTF8); [IO.File]::WriteAllText($r, $t, (New-Object Text.UTF8Encoding $true)) }"
 
 echo [3/3] 编译安装包...
-"%ISCC%" "installer\MirrorDeck.iss"
+if not exist build mkdir build
+powershell -NoProfile -Command "$l = (Select-String -Path 'app\paths.py' -Pattern '^VERSION').Line; $v = ($l -split '\"')[1]; Set-Content -Path 'build\ver.txt' -Value $v -Encoding ASCII"
+set /p VER=<build\ver.txt
+if not defined VER set "VER=1.6.1"
+echo [i] 版本 %VER%
+"%ISCC%" "/DAppVersion=%VER%" "installer\MirrorDeck.iss"
 if errorlevel 1 (
   echo.
   echo [x] 编译失败，请查看上方日志。

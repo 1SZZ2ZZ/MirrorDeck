@@ -487,6 +487,16 @@ class CastPage(QWidget):
         foot.addWidget(self.log_toggle)
         foot.addStretch(1)
 
+        self.btn_wifi = QPushButton("转无线")
+        self.btn_wifi.setObjectName("Ghost")
+        self.btn_wifi.setCursor(Qt.PointingHandCursor)
+        self.btn_wifi.setFixedHeight(24)
+        self.btn_wifi.setStyleSheet("font-size: 11px; padding: 0 10px;")
+        self.btn_wifi.setToolTip("用数据线把无线调试打开，成功后自动切到 Wi-Fi 投屏，之后可以拔线")
+        self.btn_wifi.clicked.connect(self.app.enable_wireless_via_usb)
+        self.btn_wifi.hide()
+        foot.addWidget(self.btn_wifi)
+
         self.btn_link = QPushButton("连接")
         self.btn_link.setObjectName("Primary")
         self.btn_link.setCursor(Qt.PointingHandCursor)
@@ -736,6 +746,8 @@ class CastPage(QWidget):
             except (RuntimeError, TypeError):
                 pass
             self.btn_link.clicked.connect(self.app.disconnect_device)
+            # 只有数据线连着的时候才有"转无线"这回事
+            self.btn_wifi.setVisible(kind == "usb")
             self.idle.hide()
             # 连接成功：主页面只留状态面板
             self.stage_panel.set_device(name, sub, kind)
@@ -761,6 +773,7 @@ class CastPage(QWidget):
             self.btn_link.clicked.connect(self.app.connect_usb)
             # 未连接时顶栏与画布中央都已有“连接”入口，这里不再重复
             self.btn_link.hide()
+            self.btn_wifi.hide()
             self.canvas.set_idle()
             self._show_idle(True)
             self.overlay.hide()

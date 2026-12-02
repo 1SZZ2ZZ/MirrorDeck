@@ -556,9 +556,15 @@ class MainWindow(QMainWindow):
     def _on_scrcpy_stopped(self, code: int) -> None:
         if self.engine != "adb":
             return
+        switching = bool(getattr(self, "_switching_wireless", False))
+        self._switching_wireless = False
         quick = time.time() - getattr(self, "_connect_ts", 0) < 6
         self.log(f"投屏进程结束（code={code}）")
         self._reset_connection()
+        if switching:
+            # tcpip 重启 adbd 必然把 USB 这一路顶掉，属于切换过程，不报错
+            self.log("USB 已断开，正在等 Wi-Fi 链路")
+            return
         if quick:
             self.toast("连接没有建立起来：请检查手机上的 USB 调试授权，或改用扫码连接", "err")
         elif code not in (0, 1):
@@ -1304,32 +1310,78 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ 无线
     def enable_wireless_via_usb(self) -> None:
-        self.toast("正在开启无线调试…")
+        # tcpip 会让 adbd 重启，USB 那一路 scrcpy 必然断一次；
+        # 先记下"断的是哪台 USB 设备"，回调里据此自动接到同一台手机的 Wi-Fi 地址。
+        self._switch_after_wireless = (
+            self.serial if self.engine == "adb" and self.serial and ":" not in str(self.serial) else ""
+        )
+        self._switching_wireless = bool(self._switch_after_wireless)
+        self.toast("正在开启无线调试，若手机弹出授权请点「允许」…")
         self.bridge.call(self._wireless_via_usb_work, self._on_wireless_ready, lambda m: self.toast(m, "err"))
 
     def _wireless_via_usb_work(self):
-        devs = [d for d in self.adb.devices() if d.state == "device" and not d.is_wireless]
-        if not devs:
+        devs = [d for d in self.adb.devices() if not d.is_wireless]
+        ready = [d for d in devs if d.state == "device"]
+        if not ready:
+            if any(d.state == "unauthorized" for d in devs):
+                return (False, "手机还没授权调试：请在手机上点「允许 USB 调试」再试", "")
             return (False, "请先用数据线连接手机", "")
-        serial = devs[0].serial
-        ok, msg = self.adb.enable_tcpip(serial, 5555)
-        if not ok:
-            return (False, msg, "")
+        serial = ready[0].serial
         ip = self.adb.wifi_ip(serial)
         if not ip:
-            return (False, "未能读取手机 IP，请确认手机已连 Wi-Fi", "")
-        self.adb.connect(ip, 5555)
-        return (True, "已开启无线调试", ip)
+            return (False, "读不到手机 IP，请确认手机已连 Wi-Fi", "")
+        ok, msg = self.adb.enable_tcpip(serial, 5555)
+        if not ok:
+            return (False, f"开启无线调试失败：{(msg or '').strip()[:80]}", "")
+        # adbd 会以 TCP 模式重启，手机会踢一次 USB 授权；等它回到 device 再往下走
+        deadline = time.time() + 22
+        while time.time() < deadline:
+            st = next((d.state for d in self.adb.devices() if d.serial == serial), "")
+            if st == "device":
+                break
+            time.sleep(1.0)
+        else:
+            return (False, "手机在等授权：请解锁屏幕点「允许 USB 调试」，然后重试", "")
+        # adbd 会以 TCP 模式重启，USB 侧要掉线一两秒，等它回来再连
+        time.sleep(1.5)
+        addr = f"{ip}:5555"
+        last = ""
+        for _ in range(8):
+            ok2, text = self.adb.connect(ip, 5555)
+            last = (text or "").strip()
+            if ok2 or "already connected" in last:
+                break
+            time.sleep(0.8)
+        # connect 说成功不一定真可用，回查设备列表直到 device
+        for _ in range(6):
+            hit = next((x for x in self.adb.devices() if x.serial == addr), None)
+            if hit is not None and hit.state == "device":
+                return (True, "已开启无线调试", ip)
+            if hit is not None and hit.state == "unauthorized":
+                return (False, "无线调试需要授权：请解锁手机，点「允许 USB 调试」", "")
+            time.sleep(0.8)
+        return (False, last or "无线连接没有建立，检查手机与电脑是否同一 Wi-Fi", "")
 
     def _on_wireless_ready(self, result) -> None:
         ok, msg, ip = result
         if not ok:
+            self._switching_wireless = False
+            self._switch_after_wireless = ""
             self.toast(msg, "err")
+            self.pair_page.append_log(f"无线未开启：{msg}")
             return
-        CFG.touch_device(f"{ip}:5555", ip, "wifi", "", ip)
+        addr = f"{ip}:5555"
+        CFG.touch_device(addr, ip, "wifi", "", ip)
         self.prefs_page.refresh_history()
-        self.toast(f"无线地址 {ip}:5555 已记录，可以拔掉数据线了", "ok")
-        self.pair_page.append_log(f"无线调试已开启：{ip}:5555")
+        self.pair_page.append_log(f"无线调试已开启：{addr}")
+        # tcpip 会把 USB 那一路断掉，这里直接接到同一台手机的 Wi-Fi 地址
+        was_usb = bool(getattr(self, "_switch_after_wireless", ""))
+        self._switch_after_wireless = ""
+        if was_usb:
+            self.toast(f"无线已就绪 {addr}，正在切换…", "ok")
+            self.connect_serial(addr, "wifi")
+        else:
+            self.toast(f"无线已就绪 {addr}，可以拔线了", "ok")
 
     def connect_record(self, rec) -> None:
         if rec.kind == "wifi" and rec.ip:

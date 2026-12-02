@@ -13,12 +13,12 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.6.1.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.1/MirrorDeck-Setup-v1.6.1.exe) | 安装包，26.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Android 8.0+ | [`MirrorDeck-v1.6.1.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.1/MirrorDeck-v1.6.1.apk) | 手机端安装包，7.0 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.6.2.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.2/MirrorDeck-Setup-v1.6.2.exe) | 安装包，26.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Android 8.0+ | [`MirrorDeck-v1.6.2.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.2/MirrorDeck-v1.6.2.apk) | 手机端安装包，7.0 MB |
 
 免安装版：运行 `build_pc.bat` 生成的 `dist\pc\MirrorDeck\` 是 onedir 目录，整个拷走双击 `MirrorDeck.exe` 即可用。
 
-> 两端版本号需一致（当前 **1.6.1**）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（当前 **1.6.2**）。Android 端包名 `com.yingchuang.cast`。
 
 ![投屏页](docs/screenshots/01-cast.png)
 
@@ -29,6 +29,26 @@
 ---
 
 ## 更新日志
+
+### v1.6.2 — 声音不再被静音吞掉，数据线一键转 Wi-Fi
+
+- **手机静音导致电脑没声音（修）**：Android 12 及以下 scrcpy 只能采「整机输出」（`--audio-source=output`），
+  媒体音量是 0 时电脑端拿到的就是静音数据。现在连接前会读一次音量，是 0 就把投屏这一路临时抬到中间档，
+  手机仍然不出声（scrcpy 把这路输出路由走了），断开时再还原成 0。日志里会写明
+  `手机媒体音量为 0，投屏期间临时提到 7/15，断开后还原`。
+- **Android 13+ 改采 playback**：`playback` 的采集点在系统音量之前，手机调静音、按音量减到 0 都不影响电脑端，
+  更适合"手机彻底安静、电脑照常出声"。按 `ro.build.version.sdk` 自动选，不用手配。
+- **投屏时手机自动静音、断开自动恢复**：手机端伴侣通道新增音量守卫，投屏开始把 `STREAM_MUSIC` 压到 0，
+  停止/断开/服务销毁时还原；原音量同时写进 SharedPreferences，进程被系统杀掉后下次启动也能还原。
+  手机端设置里新增「投屏时手机静音」开关（默认开），原来的「手机静音也出声」文案与逻辑一起换掉。
+- **数据线一键转无线（补入口）**：投屏页设备卡底部新增「转无线」按钮，只有 USB 连接时才出现。
+  点一下会自动 `adb tcpip 5555`、读手机 IP、`adb connect`，成功后**直接切到 Wi-Fi 投屏**，之后可以拔线。
+  以前这一步只藏在「配对」页，而且 tcpip 重启 adbd 会把 USB 这一路顶掉、手机会重新要一次授权，
+  旧代码既没等待也没提示，看起来就像"没有这个功能"。现在会等设备回到 `device`（最多 22 秒），
+  期间提示「若手机弹出授权请点允许」，失败时明确说明是授权没给还是不在同一 Wi-Fi。
+- 切换过程中 scrcpy 因 `Device disconnected` 退出不再弹「投屏意外中断」，只写一行日志。
+- 安装包版本号改成从 `app/paths.py` 读，`build_installer.bat` 里不再需要手改；APK 打包脚本同样按
+  `versionName` 命名，不会再把新包写成旧版本号。
 
 ### v1.3.8 — 手机端首页换成那张水下插画（图标不动）
 

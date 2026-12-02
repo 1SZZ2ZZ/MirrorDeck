@@ -2,7 +2,10 @@
 ; 由 build_installer.bat 调用 ISCC 编译
 
 #define AppName "MirrorDeck"
-#define AppVersion "1.6.1"
+; 版本号由 build_installer.bat 从 app\paths.py 读出来后用 /DAppVersion 传进来
+#ifndef AppVersion
+  #define AppVersion "1.6.1"
+#endif
 #define AppPublisher "MirrorDeck"
 #define AppExeName "MirrorDeck.exe"
 #define SourcePath "..\dist\pc\MirrorDeck"

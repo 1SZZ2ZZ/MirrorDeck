@@ -56,10 +56,20 @@ class PhonePrefs private constructor(private val sp: SharedPreferences) {
         set(v) = sp.edit().putString("codec", v).apply()
 
     // ---------------------------------------------------------------- 声音
-    /** 手机静音时电脑端仍然有声音（音频采集发生在静音之前）。 */
+    /** 手机静音时电脑端仍然有声音（音频采集发生在静音之前）。保留以兼容旧配置。 */
     var audioWhenMuted: Boolean
         get() = sp.getBoolean("audio_muted", true)
         set(v) = sp.edit().putBoolean("audio_muted", v).apply()
+
+    /** 投屏期间把手机媒体音量压到 0，断开后还原。 */
+    var mutePhoneOnCast: Boolean
+        get() = sp.getBoolean("mute_on_cast", true)
+        set(v) = sp.edit().putBoolean("mute_on_cast", v).apply()
+
+    /** 投屏前保存的媒体音量，-1 表示没有需要还原的值；进程被杀也能还原。 */
+    var castSavedVolume: Int
+        get() = sp.getInt("cast_saved_volume", -1)
+        set(v) = sp.edit().putInt("cast_saved_volume", v).apply()
 
     // ---------------------------------------------------------------- 交互
     /** 1～10，越大越灵敏：同样的手指位移，电脑端鼠标跟得更快。 */

@@ -33,11 +33,14 @@ if errorlevel 1 goto fail
 
 echo [2/2] 复制到 dist ...
 if not exist "..\dist" mkdir "..\dist"
-copy /y "app\build\outputs\apk\release\app-release.apk" "..\dist\MirrorDeck-v1.6.1.apk" >nul
+if not exist "build" mkdir "build"
+powershell -NoProfile -Command "$m = Select-String -Path 'app\build.gradle.kts' -Pattern 'versionName'; $v = ($m.Line -split '\"')[1]; Set-Content -Path 'build\ver.txt' -Value $v -Encoding ASCII"
+set /p VER=<build\ver.txt
+copy /y "app\build\outputs\apk\release\app-release.apk" "..\dist\MirrorDeck-v%VER%.apk" >nul
 if errorlevel 1 goto fail
 
 echo.
-echo 完成： %~dp0..\dist\MirrorDeck-v1.6.1.apk
+echo 完成： %~dp0..\dist\MirrorDeck-v%VER%.apk
 exit /b 0
 
 :fail
