@@ -36,11 +36,6 @@ class PhonePrefs private constructor(private val sp: SharedPreferences) {
             }
     }
 
-    /** 首次设置引导走完（或跳过）就不再打扰；「我的 → 首次设置」可以重看。 */
-    var onboarded: Boolean
-        get() = sp.getBoolean("onboarded", false)
-        set(v) = sp.edit().putBoolean("onboarded", v).apply()
-
     // ---------------------------------------------------------------- 画质
     /** native / 1080p / 720p —— 长边像素由 CastService 换算，和电脑端下发的档位是同一套。 */
     var resolution: String

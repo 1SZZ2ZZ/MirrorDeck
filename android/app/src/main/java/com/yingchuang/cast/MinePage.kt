@@ -67,10 +67,6 @@ class MinePage(act: MainActivity) : TabPage(act) {
         val help = Ui.card(act, 16, 2)
         help.addView(linkRow("help", "新手引导", "第一次用，看这四步") { showGuide() })
         help.addView(Ui.divider(act))
-        help.addView(linkRow("info", "首次设置", "重新走一遍权限、配对和权限级别") {
-            act.showOnboarding()
-        })
-        help.addView(Ui.divider(act))
         help.addView(linkRow("info", "问题反馈", "把版本和机型一起带上，好定位") { feedback() })
         help.addView(Ui.divider(act))
         help.addView(linkRow("monitor", "电脑端下载与说明", "电脑上装同一个版本的「MirrorDeck」") {

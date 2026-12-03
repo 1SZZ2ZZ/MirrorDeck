@@ -349,11 +349,6 @@ class PrefsPage(QWidget):
             )
         )
         al.addWidget(mute("本地运行，不上传任何画面、短信与相册内容。", 11))
-        opening = QPushButton("重新查看首次设置")
-        opening.setCursor(Qt.PointingHandCursor)
-        opening.setFixedHeight(28)
-        opening.clicked.connect(lambda: self.app.open_onboarding())
-        al.addWidget(opening, 0, Qt.AlignLeft)
         lay.addWidget(acard)
         lay.addStretch(1)
 

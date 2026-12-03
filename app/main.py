@@ -67,11 +67,6 @@ def main() -> int:
     win = MainWindow()
     win.setWindowIcon(app_icon())
     win.show()
-
-    from .settings import CFG
-
-    if not CFG.onboarded:
-        win.open_onboarding()
     return app.exec()
 
 

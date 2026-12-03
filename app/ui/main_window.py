@@ -1723,21 +1723,6 @@ class MainWindow(QMainWindow):
         self.toast("配对历史已清空")
 
     # ------------------------------------------------------------ 界面
-    def open_onboarding(self) -> None:
-        from .onboarding import OnboardingOverlay
-
-        ov = getattr(self, "_onboarding", None)
-        try:
-            if ov is not None and ov.isVisible():
-                ov.raise_()
-                return
-        except RuntimeError:
-            ov = None
-        self._onboarding = OnboardingOverlay(self)
-        self._onboarding.setGeometry(self.rect())
-        self._onboarding.show()
-        self._onboarding.raise_()
-
     def open_pairing(self) -> None:
         """参考项目那颗「+」的行为：在首页上压一层，弹配对卡。"""
         from .pair_sheet import PairSheet

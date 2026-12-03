@@ -53,9 +53,7 @@ class MainActivity : AppCompatActivity() {
     )
 
     private lateinit var content: FrameLayout
-    private lateinit var rootFrame: FrameLayout
     private lateinit var bottomBar: LinearLayout
-    private var onboarding: OnboardingOverlay? = null
     private val pages = LinkedHashMap<String, TabPage>()
     private val tabItems = HashMap<String, LinearLayout>()
     private var currentKey = "home"
@@ -110,12 +108,6 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildShell()
-        val onboarded = PhonePrefs.of(this).onboarded
-        if (!onboarded) {
-            // 第一次打开：权限留给引导逐条要，别一进来就弹一串系统弹窗
-            rootFrame.post { showOnboarding() }
-            return
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 12)
@@ -123,52 +115,6 @@ class MainActivity : AppCompatActivity() {
         }
         // 电脑端「短信 / 相册」页要读这两类数据，先把权限要到手，否则那边只会看到空白
         askLibraryPermissions()
-    }
-
-    // ------------------------------------------------------------------ 首次设置
-    fun showOnboarding() {
-        if (onboarding != null) return
-        val ov = OnboardingOverlay(this)
-        onboarding = ov
-        rootFrame.addView(
-            ov,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            ),
-        )
-        ov.alpha = 0f
-        ov.animate().alpha(1f).setDuration(180).start()
-    }
-
-    fun closeOnboarding() {
-        val ov = onboarding ?: return
-        onboarding = null
-        PhonePrefs.of(this).onboarded = true
-        rootFrame.removeView(ov)
-        pages[currentKey]?.onShow()
-    }
-
-    fun onboardingRefresh() {
-        onboarding?.refreshPermissions()
-    }
-
-    override fun onBackPressed() {
-        val ov = onboarding
-        if (ov != null) {
-            ov.back()
-            return
-        }
-        @Suppress("DEPRECATION")
-        super.onBackPressed()
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray,
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        onboardingRefresh()
     }
 
     private fun askLibraryPermissions() {
@@ -194,7 +140,6 @@ class MainActivity : AppCompatActivity() {
         CastState.listener = stateListener
         CastState.metricsListener = metricsListener
         dispatchTick()
-        onboardingRefresh()
     }
 
     override fun onPause() {
@@ -211,7 +156,6 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------ 壳
     private fun buildShell() {
         val frame = FrameLayout(this).apply { setBackgroundColor(Ui.BG) }
-        rootFrame = frame
 
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content = FrameLayout(this)

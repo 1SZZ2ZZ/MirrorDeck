@@ -13,12 +13,12 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.6.5.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.5/MirrorDeck-Setup-v1.6.5.exe) | 安装包，27.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Android 8.0+ | [`MirrorDeck-v1.6.5.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.5/MirrorDeck-v1.6.5.apk) | 手机端安装包，6.8 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.6.6.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.6/MirrorDeck-Setup-v1.6.6.exe) | 安装包，27.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Android 8.0+ | [`MirrorDeck-v1.6.6.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.6/MirrorDeck-v1.6.6.apk) | 手机端安装包，6.8 MB |
 
 免安装版：运行 `build_pc.bat` 生成的 `dist\pc\MirrorDeck\` 是 onedir 目录，整个拷走双击 `MirrorDeck.exe` 即可用。
 
-> 两端版本号需一致（当前 **1.6.5**）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（当前 **1.6.6**）。Android 端包名 `com.yingchuang.cast`。
 
 ![首页](docs/screenshots/01-cast.png)
 
@@ -29,6 +29,14 @@
 ---
 
 ## 更新日志
+
+### v1.6.6 — 去掉首次设置引导
+
+- 1.6.5 加的两端首次设置引导整个删掉：PC 端 `app/ui/onboarding.py`、手机端 `Onboarding.kt`，
+  以及启动时的开关判断、`onboarded` 配置项、设置里的「重新查看首次设置」和「我的 → 首次设置」入口。
+- 手机端启动恢复原流程（申请通知 / 短信 / 相册权限后直接进首页），返回键恢复系统默认。
+- 配对弹窗、手机端去壁纸都不受影响。
+- 版本 1.6.6（`versionCode 29`）。
 
 ### v1.6.4 — 首页改成看板，手机通知直接摆在电脑上
 
@@ -670,8 +678,8 @@ build-apk.bat
 
 | 命令 | 作用 |
 | --- | --- |
-| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（86.7 MB）+ `dist\MirrorDeck-PC-v1.6.5.zip`（36.3 MB） |
-| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.5.exe`（27.2 MB） |
+| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（86.7 MB）+ `dist\MirrorDeck-PC-v1.6.6.zip`（36.3 MB） |
+| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.6.exe`（27.2 MB） |
 | `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传两个安装包；加 `-DryRun` 只看计划不动远程 |
 
 发版前把版本号改在两处：`app/paths.py` 的 `VERSION` 与 `android/app/build.gradle.kts` 的 `versionName`，
