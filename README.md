@@ -13,12 +13,12 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.6.8.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.8/MirrorDeck-Setup-v1.6.8.exe) | 安装包，27.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Android 8.0+ | [`MirrorDeck-v1.6.8.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.8/MirrorDeck-v1.6.8.apk) | 手机端安装包，6.8 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.6.9.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.9/MirrorDeck-Setup-v1.6.9.exe) | 安装包，27.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Android 8.0+ | [`MirrorDeck-v1.6.9.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.9/MirrorDeck-v1.6.9.apk) | 手机端安装包，6.8 MB |
 
 免安装版：运行 `build_pc.bat` 生成的 `dist\pc\MirrorDeck\` 是 onedir 目录，整个拷走双击 `MirrorDeck.exe` 即可用。
 
-> 两端版本号需一致（当前 **1.6.8**）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（当前 **1.6.9**）。Android 端包名 `com.yingchuang.cast`。
 
 ![首页](docs/screenshots/01-cast.png)
 
@@ -29,6 +29,10 @@
 ---
 
 ## 更新日志
+
+### v1.6.9 — 手机作为摄像头换成参考项目的摄像机图标
+
+- 「手机作为摄像头」原先用的照相机图标，和参考项目不一致；现已换成 `Icons.qml` 里 `video` 的原始路径（摄像机轮廓），「接续相机」保留照相机图标。
 
 ### v1.6.8 — 首页图标换成参考项目原图标
 
@@ -689,7 +693,7 @@ build-apk.bat
 | 命令 | 作用 |
 | --- | --- |
 | `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（86.7 MB）+ `dist\MirrorDeck-PC-v1.6.7.zip`（36.3 MB） |
-| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.8.exe`（27.2 MB） |
+| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.9.exe`（27.2 MB） |
 | `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传两个安装包；加 `-DryRun` 只看计划不动远程 |
 
 发版前把版本号改在两处：`app/paths.py` 的 `VERSION` 与 `android/app/build.gradle.kts` 的 `versionName`，

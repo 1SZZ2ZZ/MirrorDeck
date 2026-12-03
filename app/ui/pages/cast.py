@@ -1601,7 +1601,7 @@ class CastPage(QWidget):
         row = QHBoxLayout()
         row.setSpacing(10)
         self.cam_continue = QuickCard("camera", "接续相机", lock="需要手机端")
-        self.cam_webcam = QuickCard("camera", "手机作为摄像头", lock="需要手机端")
+        self.cam_webcam = QuickCard("video", "手机作为摄像头", lock="需要手机端")
         self.cam_continue.clicked.connect(
             lambda: self.app.toast("摄像头推流要手机端配合，当前版本还没接上")
         )
