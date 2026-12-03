@@ -13,12 +13,12 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.6.4.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.4/MirrorDeck-Setup-v1.6.4.exe) | 安装包，26.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Android 8.0+ | [`MirrorDeck-v1.6.4.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.4/MirrorDeck-v1.6.4.apk) | 手机端安装包，7.0 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.6.5.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.5/MirrorDeck-Setup-v1.6.5.exe) | 安装包，27.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Android 8.0+ | [`MirrorDeck-v1.6.5.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.5/MirrorDeck-v1.6.5.apk) | 手机端安装包，6.8 MB |
 
 免安装版：运行 `build_pc.bat` 生成的 `dist\pc\MirrorDeck\` 是 onedir 目录，整个拷走双击 `MirrorDeck.exe` 即可用。
 
-> 两端版本号需一致（当前 **1.6.4**）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（当前 **1.6.5**）。Android 端包名 `com.yingchuang.cast`。
 
 ![首页](docs/screenshots/01-cast.png)
 
@@ -30,7 +30,7 @@
 
 ## 更新日志
 
-### 未发布 — 系统通知、配对页重做、首次引导
+### v1.6.5 — 首次设置引导、配对改成弹窗、手机去壁纸
 
 - **首次启动加了一套 6 步引导**（照参考项目的 Walkthrough 排）：整块是盖在主窗口上的固定浮层（跟随窗口大小，
   不给拖动），顶部六段进度 +「跳过设置」，中间插画卡、
@@ -61,6 +61,7 @@
   而是压暗整窗、中间弹一张 460 宽的圆角卡：22px「用手机扫描」、208 白底二维码、三步说明、刷新倒计时、
   琥珀色调的「改用就近配对」、灰字「手机上还没有应用？通过 USB 安装」，最下面一行「取消」。
   点背景、按 Esc、点取消都能收起；手机连上后弹窗自己关掉。卡片带 60 模糊的投影，弹入时淡入。
+- 版本 1.6.5（`versionCode 28`）。
 
 ### v1.6.4 — 首页改成看板，手机通知直接摆在电脑上
 
@@ -702,8 +703,8 @@ build-apk.bat
 
 | 命令 | 作用 |
 | --- | --- |
-| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（86.7 MB）+ `dist\MirrorDeck-PC-v1.6.1.zip` |
-| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.1.exe`（26.2 MB） |
+| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（86.7 MB）+ `dist\MirrorDeck-PC-v1.6.5.zip`（36.3 MB） |
+| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.5.exe`（27.2 MB） |
 | `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传两个安装包；加 `-DryRun` 只看计划不动远程 |
 
 发版前把版本号改在两处：`app/paths.py` 的 `VERSION` 与 `android/app/build.gradle.kts` 的 `versionName`，

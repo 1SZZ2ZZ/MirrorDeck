@@ -1,0 +1,100 @@
+
+[1/3] 检查 PyInstaller
+[2/4] 打包
+ERROR: Input redirection is not supported, exiting the process immediately.
+180 INFO: PyInstaller: 6.22.3, contrib hooks: 2026.10
+181 INFO: Python: 3.13.18
+210 INFO: Platform: Windows-11-10.0.26200-SP0
+210 INFO: Python environment: D:\数据\下载\投屏工具\.venv
+212 INFO: Removing temporary files and cleaning cache in C:\Users\sjsjs\AppData\Local\pyinstaller
+736 INFO: Module search paths (PYTHONPATH):
+['D:\\数据\\下载\\投屏工具',
+ 'D:\\软件\\Doubao\\app\\task-mode-resource\\python-packages',
+ 'C:\\Users\\sjsjs\\AppData\\Local\\Doubao\\User '
+ 'Data\\sandbox_runtime\\bases\\fa694f517e5995233c80a9a8db5212c2\\python\\python313.zip',
+ 'C:\\Users\\sjsjs\\AppData\\Local\\Doubao\\User '
+ 'Data\\sandbox_runtime\\bases\\fa694f517e5995233c80a9a8db5212c2\\python\\DLLs',
+ 'C:\\Users\\sjsjs\\AppData\\Local\\Doubao\\User '
+ 'Data\\sandbox_runtime\\bases\\fa694f517e5995233c80a9a8db5212c2\\python\\Lib',
+ 'C:\\Users\\sjsjs\\AppData\\Local\\Doubao\\User '
+ 'Data\\sandbox_runtime\\bases\\fa694f517e5995233c80a9a8db5212c2\\python',
+ 'D:\\数据\\下载\\投屏工具\\.venv',
+ 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages',
+ 'D:\\数据\\下载\\投屏工具']
+1090 INFO: Appending 'datas' from .spec
+1097 INFO: checking Analysis
+1097 INFO: Building Analysis because Analysis-00.toc is non existent
+1097 INFO: Looking for Python shared library...
+1097 INFO: Using Python shared library: C:\Users\sjsjs\AppData\Local\Doubao\User Data\sandbox_runtime\bases\fa694f517e5995233c80a9a8db5212c2\python\python313.dll
+1097 INFO: Running Analysis Analysis-00.toc
+1097 INFO: Target bytecode optimization level: 0
+1097 INFO: Initializing module dependency graph...
+1098 INFO: Initializing module graph hook caches...
+1112 INFO: Analyzing modules for base_library.zip ...
+2561 INFO: Processing standard module hook 'hook-encodings.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+3015 INFO: Processing standard module hook 'hook-math.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+3216 INFO: Processing standard module hook 'hook-heapq.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+4120 INFO: Processing standard module hook 'hook-pickle.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+4975 INFO: Caching module dependency graph...
+5006 INFO: Analyzing D:\数据\下载\投屏工具\run.py
+5045 INFO: Processing standard module hook 'hook-sysconfig.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+5050 INFO: Processing standard module hook 'hook-_ctypes.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+5058 INFO: Processing standard module hook 'hook-PySide6.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+5272 INFO: Processing standard module hook 'hook-shiboken6.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+5791 INFO: Processing standard module hook 'hook-PySide6.QtCore.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+7896 INFO: Processing standard module hook 'hook-PySide6.QtWidgets.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+10672 INFO: Processing standard module hook 'hook-PySide6.QtGui.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+27597 INFO: Processing standard module hook 'hook-winrt.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\winrt\\__pyinstaller'
+28244 INFO: Processing standard module hook 'hook-platform.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+28275 INFO: Processing pre-safe-import-module hook 'hook-typing_extensions.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+28276 INFO: SetuptoolsInfo: initializing cached setuptools info...
+30157 INFO: Analyzing hidden import 'winrt.__pyinstaller'
+30159 INFO: Analyzing hidden import 'winrt.__pyinstaller.hook-winrt'
+30162 INFO: Analyzing hidden import 'winrt.system.hresult'
+30164 INFO: Processing module hooks (post-graph stage)...
+30173 INFO: Performing binary vs. data reclassification (163 entries)
+30244 INFO: Looking for ctypes DLLs
+30277 INFO: Analyzing run-time hooks ...
+30278 INFO: Including run-time hook 'pyi_rth_inspect.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+30281 INFO: Including run-time hook 'pyi_rth_pyside6.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+30284 INFO: Processing pre-find-module-path hook 'hook-_pyi_rth_utils.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_find_module_path'
+30286 INFO: Processing standard module hook 'hook-_pyi_rth_utils.py' from 'D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+30295 INFO: Creating base_library.zip...
+30312 INFO: Looking for dynamic libraries
+30687 INFO: Extra DLL search directories (AddDllDirectory): ['D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\shiboken6']
+30687 INFO: Extra DLL search directories (PATH): ['D:\\数据\\下载\\投屏工具\\.venv\\Lib\\site-packages\\PySide6']
+32204 INFO: Warnings written to D:\数据\下载\投屏工具\build\pc\MirrorDeck\warn-MirrorDeck.txt
+32229 INFO: Graph cross-reference written to D:\数据\下载\投屏工具\build\pc\MirrorDeck\xref-MirrorDeck.html
+32254 INFO: checking PYZ
+32254 INFO: Building PYZ because PYZ-00.toc is non existent
+32254 INFO: Building PYZ (ZlibArchive) D:\数据\下载\投屏工具\build\pc\MirrorDeck\PYZ-00.pyz
+32467 INFO: Building PYZ (ZlibArchive) D:\数据\下载\投屏工具\build\pc\MirrorDeck\PYZ-00.pyz completed successfully.
+32474 INFO: checking PKG
+32474 INFO: Building PKG because PKG-00.toc is non existent
+32474 INFO: Building PKG (CArchive) MirrorDeck.pkg
+32499 INFO: Building PKG (CArchive) MirrorDeck.pkg completed successfully.
+32501 INFO: Bootloader D:\数据\下载\投屏工具\.venv\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel\runw.exe
+32501 INFO: checking EXE
+32501 INFO: Building EXE because EXE-00.toc is non existent
+32501 INFO: Building EXE from EXE-00.toc
+32501 INFO: Copying bootloader EXE to D:\数据\下载\投屏工具\build\pc\MirrorDeck\MirrorDeck.exe
+32514 INFO: Copying icon to EXE
+32528 INFO: Copying 0 resources to EXE
+32528 INFO: Embedding manifest in EXE
+32542 INFO: Appending PKG archive to EXE
+32549 INFO: Fixing EXE headers
+32597 INFO: Building EXE from EXE-00.toc completed successfully.
+32599 INFO: checking COLLECT
+32599 INFO: Building COLLECT because COLLECT-00.toc is non existent
+32600 INFO: Removing dir D:\数据\下载\投屏工具\dist\pc\MirrorDeck
+32842 INFO: Building COLLECT COLLECT-00.toc
+33359 INFO: Building COLLECT COLLECT-00.toc completed successfully.
+33364 INFO: Build complete! The results are available in: D:\数据\下载\投屏工具\dist\pc
+[3/4] 瘦身
+瘦身 45.7 MB：135.8 MB -> 90.1 MB
+[4/4] 压一个分发 zip
+分发包：dist\MirrorDeck-PC-v1.6.5.zip（36.3 MB）
+
+完成：dist\pc\MirrorDeck\MirrorDeck.exe
+分发时整个 MirrorDeck 文件夹一起打包（缺 DLL 就起不来）。
+
