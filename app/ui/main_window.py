@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from ..constants import SAFE_HD, hd_summary, max_side_of
 from ..core import tools
 from ..core import logbook
+from ..core import notify
 from ..core.adb import ADB, Device
 from ..core.async_task import AsyncBridge
 from ..core.audio_out import AudioPlayer
@@ -41,6 +42,7 @@ from .pages.cast import CastPage
 from .pages.messages import SmsPage
 from .pages.photos import PhotosPage
 from .pages.prefs import PrefsPage
+from .pages.transfer import TransferPage
 from .pages.wireless import PairPage
 from .picture_window import PictureWindow
 from .theme import ACCENT, BG, BORDER, ERR, HOVER, OK, PANEL, TEXT, TEXT2, TEXT3, WARN
@@ -134,7 +136,7 @@ class StatusPill(QFrame):
 
 class MainWindow(QMainWindow):
     PAGES = (
-        ("cast", "投屏", "cast"),
+        ("cast", "首页", "cast"),
         ("pair", "配对", "qr"),
         ("sms", "短信", "chat"),
         ("photos", "相册", "image"),
@@ -144,6 +146,7 @@ class MainWindow(QMainWindow):
         "pair": ("无线配对", "手机扫码即可连接，无需数据线"),
         "sms": ("短信", "在电脑上查看与复制手机短信"),
         "photos": ("相册", "浏览手机照片并传输到电脑"),
+        "transfer": ("文件传输", "电脑与手机互传文件，拖进窗口即可发送"),
         "prefs": ("设置", "权限、水印、已配对设备与组件"),
     }
 
@@ -225,6 +228,13 @@ class MainWindow(QMainWindow):
         self._screen_timer = QTimer(self)
         self._screen_timer.setInterval(1200)
         self._screen_timer.timeout.connect(self._poll_screen)
+
+        # 手机通知：伴侣通道是手机主动推，USB 通道没有推送口，只能定时问一次
+        self._notif_timer = QTimer(self)
+        self._notif_timer.setInterval(4000)
+        self._notif_timer.timeout.connect(self._poll_notifications)
+        self._notif_busy = False
+        self._notif_seen: dict[str, tuple] = {}
 
         QTimer.singleShot(400, self.poll_devices)
         QTimer.singleShot(600, self._boot_server)
@@ -321,12 +331,14 @@ class MainWindow(QMainWindow):
         self.pair_page = PairPage(self)
         self.sms_page = SmsPage(self)
         self.photos_page = PhotosPage(self)
+        self.transfer_page = TransferPage(self)
         self.prefs_page = PrefsPage(self)
         for key, page in (
             ("cast", self.cast_page),
             ("pair", self.pair_page),
             ("sms", self.sms_page),
             ("photos", self.photos_page),
+            ("transfer", self.transfer_page),
             ("prefs", self.prefs_page),
         ):
             self.pages[key] = page
@@ -468,6 +480,7 @@ class MainWindow(QMainWindow):
         self.device = Device(serial=serial, model=serial)
         if getattr(self, "prefs_page", None) is not None and hasattr(self.prefs_page, "hd_panel"):
             self.prefs_page.hd_panel.apply_channel_limits("adb")
+        self._start_notif_watch()
         self._connect_ts = time.time()
         self.set_page("cast")
         self.cast_page.set_connected(True, serial, "正在建立画面…", kind)
@@ -596,6 +609,7 @@ class MainWindow(QMainWindow):
             self.toast("已断开连接")
 
     def _reset_connection(self) -> None:
+        self._stop_notif_watch()
         if self._cinema_mode:
             self.exit_cinema()
         self._screen_timer.stop()
@@ -628,6 +642,47 @@ class MainWindow(QMainWindow):
         if self.recorder.running():
             self.toggle_record()
 
+    # ========================================================== 手机通知
+    def _start_notif_watch(self) -> None:
+        self._notif_seen = {}
+        self._notif_busy = False
+        self._notif_timer.start()
+
+    def _stop_notif_watch(self) -> None:
+        self._notif_timer.stop()
+        self._notif_busy = False
+
+    def _poll_notifications(self) -> None:
+        if self._notif_busy or self.engine != "adb" or not self.serial:
+            return
+        serial = self.serial
+        self._notif_busy = True
+        # 通知栏全量 dump 有近 800KB，先在手机上筛掉不用的行，只传十几 KB 回来
+        cmd = (
+            "dumpsys notification --noredact | grep -E 'NotificationRecord\\(|"
+            "android\\.(title|text|bigText)=|^[[:space:]]+flags=0x|^[[:space:]]+when='"
+        )
+        self.bridge.call(
+            lambda: self.adb.shell(serial, cmd, timeout=15),
+            self._on_notif_dump,
+            lambda _m: setattr(self, "_notif_busy", False),
+        )
+
+    def _on_notif_dump(self, out) -> None:
+        self._notif_busy = False
+        if self.engine != "adb" or out is None:
+            return
+        # 手机通知栏清空了就跟着清空，别留一堆过期消息在首页
+        self.cast_page.sync_notifications(notify.parse(out or ""))
+
+    def dismiss_notification(self, key: str) -> None:
+        if self.engine == "companion" and self.server.is_connected():
+            self.server.send_json({"t": "notif-dismiss", "key": key})
+
+    def dismiss_all_notifications(self) -> None:
+        if self.engine == "companion" and self.server.is_connected():
+            self.server.send_json({"t": "notif-dismiss-all"})
+
     # ========================================================== 伴侣通道
     def _on_companion(self, info) -> None:
         self._connected_at = time.time()
@@ -639,6 +694,7 @@ class MainWindow(QMainWindow):
         self._beat_lost = False
         self._health_timer.start()
         self.engine = "companion"
+        self._stop_notif_watch()
         self.log(f"手机端 App 版本：{getattr(info, 'app_ver', '') or '未知（1.5.0 之前的包）'}")
         self.serial = f"companion:{info.address}"
         self.device = Device(serial=self.serial, model=info.model or info.name)
@@ -873,6 +929,17 @@ class MainWindow(QMainWindow):
 
     def _on_companion_message(self, msg: dict) -> None:
         kind = msg.get("t")
+        if kind == "notif":
+            self.cast_page.on_notification(msg)
+            return
+        if kind == "notif-removed":
+            self.cast_page.remove_notification(str(msg.get("key") or ""))
+            return
+        if kind == "notif-list":
+            for item in msg.get("items") or []:
+                if isinstance(item, dict):
+                    self.cast_page.on_notification(dict(item, t="notif"))
+            return
         if kind == "sms-new":
             if CFG.perm("sms"):
                 self.sms_page.on_new_sms(msg)
@@ -1442,6 +1509,9 @@ class MainWindow(QMainWindow):
             self.photos_page.reload()
         elif key == "pair":
             self.pair_page.reload()
+        elif key == "transfer":
+            self.transfer_page.refresh_local()
+            self.transfer_page.refresh_remote()
         elif key == "prefs":
             self.prefs_page.refresh()
         if key == "cast" and not self.engine:

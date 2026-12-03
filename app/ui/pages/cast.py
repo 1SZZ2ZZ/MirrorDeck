@@ -4,14 +4,15 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -24,7 +25,7 @@ from ...constants import hd_summary, label_of, CODECS
 from ...settings import CFG
 from .. import icons
 from ..cinema import CinemaOverlay
-from ..theme import ACCENT, BORDER, BORDER2, ERR, OK, TEXT, TEXT2, TEXT3, mono_font
+from ..theme import ACCENT, ACCENT_HOVER, BORDER, BORDER2, ERR, OK, TEXT, TEXT2, TEXT3, mono_font
 from ..video_canvas import VideoCanvas
 from ..widgets import Chip, EmptyState, HLine, IconButton, StatCell, StatusDot, ToggleSwitch
 
@@ -64,6 +65,313 @@ def _panel_button(text: str, obj: str, cb) -> QPushButton:
     b.setCursor(Qt.PointingHandCursor)
     b.clicked.connect(cb)
     return b
+
+
+# ---------------------------------------------------------------- 看板零件
+_CARD_QSS = (
+    "QFrame#DashCard { background: #14181F; border: 1px solid #232A33; border-radius: 12px; }"
+)
+
+
+class _DashCard(QFrame):
+    """看板卡片容器，只有底色和细边框，内容自己往里装。"""
+
+    def __init__(self, parent=None, pad=(16, 14, 16, 14), spacing: int = 10):
+        super().__init__(parent)
+        self.setObjectName("DashCard")
+        self.setStyleSheet(_CARD_QSS)
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(*pad)
+        self.body.setSpacing(spacing)
+
+
+class _CardHead(QHBoxLayout):
+    """卡片头：左边弱化标题，右边可以挂一个文字链。"""
+
+    def __init__(self, title: str, action: str = "", on_action=None):
+        super().__init__()
+        self.setSpacing(8)
+        t = QLabel(title)
+        t.setStyleSheet(f"color: {TEXT3}; font-size: 11.5px; font-weight: 600; letter-spacing: .4px;")
+        self.addWidget(t)
+        self.addStretch(1)
+        if action:
+            b = QPushButton(action)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: none; color: {ACCENT};"
+                f" font-size: 11px; padding: 0; }}"
+                f"QPushButton:hover {{ color: {ACCENT_HOVER}; }}"
+            )
+            if on_action:
+                b.clicked.connect(on_action)
+            self.addWidget(b)
+
+
+class _Tile(QFrame):
+    """快捷方块：左上图标、右上小箭头、下面标题与说明。"""
+
+    clicked = Signal()
+
+    def __init__(self, icon_name: str, title: str, sub: str = "", parent=None,
+                 height: int = 96, icon_size: int = 18):
+        super().__init__(parent)
+        self.setObjectName("DashTile")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(height)
+        self.setStyleSheet(
+            "QFrame#DashTile { background: #14181F; border: 1px solid #232A33; border-radius: 12px; }"
+            "QFrame#DashTile:hover { background: #182029; border-color: #2F3947; }"
+            "QFrame#DashTile:pressed { background: #10151B; }"
+        )
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(6)
+
+        top = QHBoxLayout()
+        top.setSpacing(0)
+        box = QLabel()
+        box.setFixedSize(30, 30)
+        box.setAlignment(Qt.AlignCenter)
+        box.setPixmap(icons.pixmap(icon_name, icon_size, TEXT2))
+        box.setStyleSheet("background: #1B212A; border: 1px solid #262E3A; border-radius: 9px;")
+        top.addWidget(box)
+        top.addStretch(1)
+        arrow = QLabel()
+        arrow.setPixmap(icons.pixmap("chevron", 12, "#3E4855"))
+        top.addWidget(arrow)
+        lay.addLayout(top)
+
+        t = QLabel(title)
+        t.setStyleSheet(f"color: {TEXT}; font-size: 12.5px; font-weight: 600;")
+        lay.addWidget(t)
+        self.sub = _mute(sub, 11)
+        self.sub.setVisible(bool(sub))
+        lay.addWidget(self.sub)
+        lay.addStretch(1)
+
+    def mouseReleaseEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+
+
+class _ControlTile(QFrame):
+    """手机控制里的小方块，支持选中态。"""
+
+    clicked = Signal()
+
+    def __init__(self, icon_name: str, text: str, parent=None, active_color: str = ACCENT):
+        super().__init__(parent)
+        self.setObjectName("CtrlTile")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(62)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._icon = icon_name
+        self._icon_size = 17
+        self._active_color = active_color
+        self._active = False
+        self.setStyleSheet(self._qss(False))
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 9, 4, 9)
+        lay.setSpacing(5)
+        self.icon_label = QLabel()
+        self.icon_label.setAlignment(Qt.AlignCenter)
+        self.icon_label.setPixmap(icons.pixmap(icon_name, 17, TEXT2))
+        lay.addWidget(self.icon_label)
+        self.text = QLabel(text)
+        self.text.setAlignment(Qt.AlignCenter)
+        self.text.setStyleSheet(f"color: {TEXT3}; font-size: 10.5px;")
+        lay.addWidget(self.text)
+
+    def _qss(self, on: bool) -> str:
+        bg, bd = ("#241C12", self._active_color) if on else ("#151A21", "#232B35")
+        hover = "#1B222B" if not on else "#2A2016"
+        return (
+            f"QFrame#CtrlTile {{ background: {bg}; border: 1px solid {bd}; border-radius: 10px; }}"
+            f"QFrame#CtrlTile:hover {{ background: {hover}; }}"
+        )
+
+    def set_active(self, on: bool) -> None:
+        self._active = bool(on)
+        self.setStyleSheet(self._qss(self._active))
+        self.icon_label.setPixmap(icons.pixmap(self._icon, 17, self._active_color if on else TEXT2))
+        self.text.setStyleSheet(f"color: {TEXT if on else TEXT3}; font-size: 10.5px;")
+
+    def set_enabled_look(self, on: bool) -> None:
+        self.setEnabled(on)
+        self.setCursor(Qt.PointingHandCursor if on else Qt.ArrowCursor)
+        self.setStyleSheet(self._qss(self._active) + ("" if on else "QFrame#CtrlTile { background: #10141A; border-color: #1B222B; }"))
+        self.icon_label.setPixmap(icons.pixmap(self._icon, 17, TEXT2 if on else "#39424F"))
+
+    def mouseReleaseEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton and self.isEnabled():
+            self.clicked.emit()
+
+
+class _PhoneArt(QWidget):
+    """首页左上角那台手机：机身 + 电量环。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(92, 148)
+        self._battery = None
+        self._online = False
+
+    def set_state(self, online: bool, battery=None) -> None:
+        self._online = bool(online)
+        self._battery = battery
+        self.update()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w, h = self.width(), self.height()
+
+        body = QRectF(9, 3, w - 18, h - 6)
+        p.setPen(QPen(QColor("#2D3743"), 1.6))
+        p.setBrush(QColor("#0C1016"))
+        p.drawRoundedRect(body, 15, 15)
+
+        screen = body.adjusted(4.5, 5, -4.5, -5)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#141A22"))
+        p.drawRoundedRect(screen, 11, 11)
+
+        p.setBrush(QColor("#2B3542"))
+        p.drawRoundedRect(QRectF(w / 2 - 8, 8.5, 16, 3), 1.5, 1.5)
+
+        center = QPointF(screen.center().x(), screen.center().y() + 2)
+        radius = 24.0
+        ring = QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2)
+
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor("#232C38"), 4.2))
+        p.drawEllipse(ring)
+
+        if self._online and self._battery:
+            try:
+                pct = max(0, min(100, int(str(self._battery).replace("%", "").strip() or 0)))
+            except ValueError:
+                pct = 0
+            color = OK if pct > 20 else ERR
+            p.setPen(QPen(QColor(color), 4.2))
+            p.drawArc(ring, 90 * 16, -int(360 * 16 * pct / 100))
+
+            f = QFont("Microsoft YaHei UI")
+            f.setPixelSize(13)
+            f.setWeight(QFont.DemiBold)
+            p.setFont(f)
+            p.setPen(QPen(QColor(TEXT)))
+            p.drawText(QRectF(ring.left(), ring.top() - 6, ring.width(), ring.height()),
+                       Qt.AlignCenter, f"{pct}%")
+        else:
+            f = QFont("Microsoft YaHei UI")
+            f.setPixelSize(13)
+            p.setFont(f)
+            p.setPen(QPen(QColor(TEXT3)))
+            p.drawText(QRectF(ring.left(), ring.top(), ring.width(), ring.height()), Qt.AlignCenter, "—")
+
+        f2 = QFont("Microsoft YaHei UI")
+        f2.setPixelSize(9)
+        p.setFont(f2)
+        p.setPen(QPen(QColor("#4A5666")))
+        p.drawText(QRectF(screen.left(), ring.bottom() + 4, screen.width(), 14),
+                   Qt.AlignCenter, "已连接" if self._online else "未连接")
+
+
+_NOTIF_COLORS = ("#3B6EF6", "#E0574A", "#2F9E6B", "#C77B2C", "#7D5BE0", "#1E93A8", "#C2547E")
+
+
+def _app_color(pkg: str) -> str:
+    """同一个包名永远同一个颜色，认应用不用读字。"""
+    total = 0
+    for ch in (pkg or "?"):
+        total = (total * 131 + ord(ch)) & 0xFFFFFF
+    return _NOTIF_COLORS[total % len(_NOTIF_COLORS)]
+
+
+class _NotifRow(QFrame):
+    """一条通知：左边应用色块，右边应用·时间、标题、正文，悬停出现清除。"""
+
+    def __init__(self, item: dict, on_dismiss, parent=None):
+        super().__init__(parent)
+        self.key = str(item.get("key") or "")
+        self.setObjectName("NotifRow")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setStyleSheet(
+            "QFrame#NotifRow { background: transparent; border: none; border-radius: 9px; }"
+            "QFrame#NotifRow:hover { background: #171C24; }"
+        )
+        row = QHBoxLayout(self)
+        row.setContentsMargins(8, 7, 6, 7)
+        row.setSpacing(10)
+
+        app = str(item.get("app") or "通知")
+        badge = QLabel(app[:1])
+        badge.setFixedSize(26, 26)
+        badge.setAlignment(Qt.AlignCenter)
+        badge.setStyleSheet(
+            f"background: {_app_color(str(item.get('pkg') or app))}; border-radius: 8px;"
+            " color: #FFFFFF; font-size: 12px; font-weight: 700;"
+        )
+        row.addWidget(badge, 0, Qt.AlignTop)
+
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        top = QLabel(f"{app} · {_clock(item.get('ts'))}")
+        top.setStyleSheet(f"color: {TEXT3}; font-size: 10.5px;")
+        top.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        col.addWidget(top)
+
+        title = str(item.get("title") or "").strip() or app
+        lab_title = QLabel(title if len(title) <= 40 else title[:39] + "…")
+        lab_title.setStyleSheet(f"color: {TEXT}; font-size: 12.5px;")
+        lab_title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        lab_title.setToolTip(title)
+        col.addWidget(lab_title)
+
+        body = " ".join(str(item.get("text") or "").split())
+        if body:
+            lab_body = QLabel(body if len(body) <= 72 else body[:71] + "…")
+            lab_body.setStyleSheet(f"color: {TEXT3}; font-size: 11.5px;")
+            lab_body.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            lab_body.setToolTip(body)
+            col.addWidget(lab_body)
+        row.addLayout(col, 1)
+
+        self.btn_close = QPushButton("✕")
+        self.btn_close.setFixedSize(18, 18)
+        self.btn_close.setCursor(Qt.PointingHandCursor)
+        self.btn_close.setToolTip("从电脑上移除这条通知")
+        self.btn_close.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none; color: {TEXT3}; font-size: 11px; }}"
+            f"QPushButton:hover {{ color: {TEXT}; }}"
+        )
+        self.btn_close.clicked.connect(lambda: on_dismiss(self.key))
+        self.btn_close.hide()
+        row.addWidget(self.btn_close, 0, Qt.AlignTop)
+
+    def enterEvent(self, e) -> None:  # noqa: N802
+        self.btn_close.show()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e) -> None:  # noqa: N802
+        self.btn_close.hide()
+        super().leaveEvent(e)
+
+
+def _clock(ts) -> str:
+    try:
+        value = float(ts)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value > 1e11:  # 毫秒时间戳
+        value /= 1000.0
+    if value <= 0:
+        value = time.time()
+    return time.strftime("%H:%M", time.localtime(value))
 
 
 class _StagePanel(QWidget):
@@ -211,11 +519,7 @@ class CastPage(QWidget):
         self._rec_timer.timeout.connect(self._tick_record)
         self._rec_seconds = 0
 
-        root = QHBoxLayout(self)
-        root.setContentsMargins(18, 14, 18, 16)
-        root.setSpacing(14)
-
-        # ============================================================ 左：画布
+        # ============================================================ 画布（后台保留，不上面）
         stage = QFrame()
         stage.setObjectName("Card")
         sl = QVBoxLayout(stage)
@@ -252,6 +556,7 @@ class CastPage(QWidget):
         self._overlay_timer.timeout.connect(self._fade_overlay)
         self._clean_ui = False
         self._cinema = False
+        self._connected = False
 
 
         # 连接成功后的状态面板：主页面不放画面，画面在独立窗口里
@@ -318,26 +623,54 @@ class CastPage(QWidget):
 
         sl.addWidget(bar)
         self.bar = bar
-        root.addWidget(stage, 1)
 
-        # ============================================================ 右：检查器
-        side = QScrollArea()
-        side.setWidgetResizable(True)
-        side.setFixedWidth(268)
-        side.setFrameShape(QFrame.NoFrame)
-        side.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        wrapper = QWidget()
-        wl = QVBoxLayout(wrapper)
-        wl.setContentsMargins(0, 0, 4, 0)
-        wl.setSpacing(12)
+        # 画面已经搬到独立窗口，主界面这块画布只留给逻辑用（截图/内嵌兜底），不进布局
+        stage.setParent(self)
+        stage.hide()
 
-        wl.addWidget(self._build_device_card())
-        wl.addWidget(self._build_tools_card())
-        wl.addWidget(self._build_keys_card())
-        wl.addStretch(1)
-        side.setWidget(wrapper)
-        root.addWidget(side, 0)
-        self.side = side
+        # ============================================================ 首页看板
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            "QScrollArea > QWidget > QWidget { background: transparent; }"
+        )
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+
+        board_host = QWidget()
+        board_host.setObjectName("HomeBoard")
+        board_host.setStyleSheet("QWidget#HomeBoard { background: transparent; }")
+        scroll.setWidget(board_host)
+
+        board = QHBoxLayout(board_host)
+        board.setContentsMargins(18, 14, 18, 16)
+        board.setSpacing(14)
+
+        left = QVBoxLayout()
+        left.setSpacing(14)
+        left.addWidget(self._build_hero())
+        left.addLayout(self._build_quick_row())
+        left.addWidget(self._build_notif_card(), 1)
+        left.addStretch(0)
+
+        side_box = QWidget()
+        side_box.setFixedWidth(344)
+        right = QVBoxLayout(side_box)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(14)
+        right.addWidget(self._build_control_card())
+        right.addWidget(self._build_tools_card())
+        right.addWidget(self._build_keys_card())
+        right.addWidget(self._build_timeline_card())
+        right.addStretch(1)
+
+        board.addLayout(left, 1)
+        board.addWidget(side_box, 0)
+        self.side = side_box
 
         self.canvas.installEventFilter(self)
         self.refresh()
@@ -400,116 +733,454 @@ class CastPage(QWidget):
         lay.addLayout(head)
         return card, lay, head
 
-    def _build_device_card(self) -> QFrame:
-        """一张卡装完：设备、实时指标、画质、声音、日志开关。"""
-        card, lay, head = self._card("设备")
-        self.dev_chip = Chip("未连接", "plain")
-        head.addWidget(self.dev_chip)
+    # ------------------------------------------------------------ 首页各块
+    def _build_hero(self) -> QFrame:
+        """顶部大卡：手机、身份、画质/电量、右侧媒体控制。"""
+        card = QFrame()
+        card.setObjectName("HeroCard")
+        card.setMinimumHeight(176)
+        card.setMaximumHeight(196)
+        card.setStyleSheet(
+            "QFrame#HeroCard {"
+            " background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #1A2029, stop:1 #12161C);"
+            " border: 1px solid #242D38; border-radius: 14px; }"
+        )
+        row = QHBoxLayout(card)
+        row.setContentsMargins(20, 16, 20, 16)
+        row.setSpacing(18)
 
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        avatar = QLabel()
-        avatar.setFixedSize(36, 36)
-        avatar.setAlignment(Qt.AlignCenter)
-        avatar.setPixmap(icons.pixmap("phone", 17, TEXT2))
-        avatar.setStyleSheet("background: #1B212A; border: 1px solid #262E3A; border-radius: 10px;")
-        row.addWidget(avatar)
-        box = QVBoxLayout()
-        box.setSpacing(1)
+        self.phone_art = _PhoneArt(card)
+        row.addWidget(self.phone_art, 0, Qt.AlignVCenter)
+
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(6)
+
         self.dev_name = QLabel("未连接")
-        self.dev_name.setStyleSheet(f"color: {TEXT}; font-size: 13px; font-weight: 600;")
-        self.dev_sub = _mute("等待设备")
-        box.addWidget(self.dev_name)
-        box.addWidget(self.dev_sub)
-        row.addLayout(box, 1)
-        lay.addLayout(row)
+        self.dev_name.setStyleSheet(
+            f"color: {TEXT}; font-size: 26px; font-weight: 600; letter-spacing: .2px;"
+        )
+        col.addWidget(self.dev_name)
 
-        grid = QHBoxLayout()
-        grid.setSpacing(8)
-        self.stat_fps = StatCell("帧率", "—")
-        self.stat_bitrate = StatCell("码率", "—")
-        self.stat_latency = StatCell("电池", "—")
-        grid.addWidget(self.stat_fps)
-        grid.addWidget(self.stat_bitrate)
-        grid.addWidget(self.stat_latency)
-        lay.addLayout(grid)
+        self.dev_sub = QLabel("等待设备")
+        self.dev_sub.setStyleSheet(f"color: {TEXT2}; font-size: 12.5px;")
+        col.addWidget(self.dev_sub)
 
-        lay.addWidget(HLine())
-
-        # 画质：只留一行摘要，改参数走底部「画质」，不再单独占一张卡
-        qrow = QHBoxLayout()
-        qrow.setSpacing(8)
-        qk = QLabel("画质")
-        qk.setStyleSheet(f"color: {TEXT3}; font-size: 11px;")
-        qrow.addWidget(qk)
-        self.q_summary = _mono("—", 11, TEXT)
-        self.q_summary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        qrow.addWidget(self.q_summary, 1)
-        lay.addLayout(qrow)
-        # 旧的提示行保留字段（refresh 会写），不再占版面
-        self.q_hint = _mute("")
-        self.q_hint.hide()
-
-        lay.addWidget(HLine())
-
-        # 声音：开关和音量并成两行紧凑排布
-        arow = QHBoxLayout()
-        arow.setSpacing(8)
-        aicon = QLabel()
-        aicon.setPixmap(icons.pixmap("volume", 14, TEXT3))
-        arow.addWidget(aicon)
-        self.sw_audio = ToggleSwitch(checked=CFG.perm("audio"))
-        self.sw_audio.setToolTip("在电脑上播放手机声音（手机静音也不影响）")
-        self.sw_audio.toggled.connect(self.app.set_audio_permission)
-        arow.addWidget(self.sw_audio)
-        self.slider_vol = QSlider(Qt.Horizontal)
-        self.slider_vol.setRange(0, 100)
-        self.slider_vol.setValue(CFG.audio_volume)
-        self.slider_vol.valueChanged.connect(self.app.set_volume)
-        arow.addWidget(self.slider_vol, 1)
-        self.vol_value = _mono(f"{CFG.audio_volume}%", 11, TEXT3)
-        self.vol_value.setFixedWidth(34)
-        self.vol_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        arow.addWidget(self.vol_value)
-        lay.addLayout(arow)
-
-        lay.addWidget(HLine())
-
-        # 日志开关和连接/断开并成一行，卡片高度不随连接状态跳动
-        foot = QHBoxLayout()
-        foot.setSpacing(6)
-        self.log_toggle = QPushButton("运行日志  ▸")
-        self.log_toggle.setObjectName("Ghost")
-        self.log_toggle.setCheckable(True)
-        self.log_toggle.setCursor(Qt.PointingHandCursor)
-        self.log_toggle.setStyleSheet(f"color: {TEXT3}; font-size: 11px; text-align: left;")
-        self.log_toggle.toggled.connect(self._toggle_log)
-        foot.addWidget(self.log_toggle)
-        foot.addStretch(1)
+        col.addSpacing(2)
+        chips = QHBoxLayout()
+        chips.setSpacing(6)
+        self.dev_chip = Chip("未连接", "plain")
+        chips.addWidget(self.dev_chip)
+        self.q_summary = Chip("—", "plain")
+        chips.addWidget(self.q_summary)
+        self.batt_chip = Chip("电量 —", "plain")
+        self.batt_chip.hide()
+        chips.addWidget(self.batt_chip)
+        chips.addStretch(1)
 
         self.btn_wifi = QPushButton("转无线")
         self.btn_wifi.setObjectName("Ghost")
         self.btn_wifi.setCursor(Qt.PointingHandCursor)
-        self.btn_wifi.setFixedHeight(24)
+        self.btn_wifi.setFixedHeight(22)
         self.btn_wifi.setStyleSheet("font-size: 11px; padding: 0 10px;")
         self.btn_wifi.setToolTip("用数据线把无线调试打开，成功后自动切到 Wi-Fi 投屏，之后可以拔线")
         self.btn_wifi.clicked.connect(self.app.enable_wireless_via_usb)
         self.btn_wifi.hide()
-        foot.addWidget(self.btn_wifi)
+        chips.addWidget(self.btn_wifi)
 
         self.btn_link = QPushButton("连接")
         self.btn_link.setObjectName("Primary")
         self.btn_link.setCursor(Qt.PointingHandCursor)
-        self.btn_link.setFixedHeight(24)
+        self.btn_link.setFixedHeight(22)
         self.btn_link.setStyleSheet("font-size: 11px; padding: 0 12px;")
         self.btn_link.clicked.connect(self.app.connect_usb)
-        foot.addWidget(self.btn_link)
-        # 未连接时顶栏和画布中央都有入口，这里先不重复
         self.btn_link.hide()
-        lay.addLayout(foot)
+        chips.addWidget(self.btn_link)
 
-        lay.addWidget(self._build_log_view())
+        self._battery = None
+        col.addLayout(chips)
+
+        col.addStretch(1)
+
+        meta = QHBoxLayout()
+        meta.setSpacing(18)
+        self.stat_fps = StatCell("帧率", "—")
+        self.stat_bitrate = StatCell("码率", "—")
+        self.stat_latency = StatCell("电池", "—")
+        for c in (self.stat_fps, self.stat_bitrate, self.stat_latency):
+            meta.addWidget(c)
+        meta.addStretch(1)
+        col.addLayout(meta)
+
+        row.addLayout(col, 1)
+        row.addWidget(self._build_media_box(card), 0)
+
+        # 兼容旧逻辑：这两处 refresh 会写，但不再占版面
+        self.q_hint = _mute("")
+        self.q_hint.hide()
         return card
+
+    def _build_media_box(self, parent=None) -> QFrame:
+        box = QFrame(parent)
+        box.setObjectName("MediaBox")
+        box.setFixedWidth(320)
+        box.setStyleSheet(
+            "QFrame#MediaBox { background: rgba(255,255,255,0.035);"
+            " border: 1px solid #242D38; border-radius: 12px; }"
+        )
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        ic = QLabel()
+        ic.setPixmap(icons.pixmap("volume", 12, TEXT3))
+        head.addWidget(ic)
+        t = QLabel("手机媒体")
+        t.setStyleSheet(f"color: {TEXT3}; font-size: 11px; letter-spacing: .4px;")
+        head.addWidget(t)
+        head.addStretch(1)
+        self.media_state = _mute("未连接", 10)
+        head.addWidget(self.media_state)
+        lay.addLayout(head)
+
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        cover = QLabel()
+        cover.setFixedSize(42, 42)
+        cover.setAlignment(Qt.AlignCenter)
+        cover.setPixmap(icons.pixmap("play", 16, "#5A6576"))
+        cover.setStyleSheet("background: #1B212A; border: 1px solid #262E3A; border-radius: 10px;")
+        body.addWidget(cover)
+
+        info = QVBoxLayout()
+        info.setSpacing(2)
+        self.media_title = QLabel("未在播放")
+        self.media_title.setStyleSheet(f"color: {TEXT}; font-size: 13px; font-weight: 600;")
+        info.addWidget(self.media_title)
+        self.media_sub = _mute("连接后在电脑上控制手机播放", 11)
+        info.addWidget(self.media_sub)
+        body.addLayout(info, 1)
+
+        for name, tip, cb in (
+            ("rewind", "快退 10 秒", lambda: self.app.cinema_skip(-10)),
+            ("pause", "播放 / 暂停", self.app.cinema_play_pause),
+            ("forward", "快进 10 秒", lambda: self.app.cinema_skip(10)),
+        ):
+            btn = IconButton(name, tip, size=26, icon_size=14)
+            if cb is not None:
+                btn.clicked.connect(cb)
+            body.addWidget(btn)
+        lay.addLayout(body)
+
+        self.media_bar = QProgressBar()
+        self.media_bar.setRange(0, 1000)
+        self.media_bar.setValue(0)
+        self.media_bar.setTextVisible(False)
+        self.media_bar.setFixedHeight(4)
+        self.media_bar.setStyleSheet(
+            "QProgressBar { background: #1E252E; border: none; border-radius: 2px; }"
+            f"QProgressBar::chunk {{ background: {ACCENT}; border-radius: 2px; }}"
+        )
+        lay.addWidget(self.media_bar)
+
+        times = QHBoxLayout()
+        times.setSpacing(0)
+        self.media_pos = _mono("0:00", 10, TEXT3)
+        self.media_dur = _mono("-0:00", 10, TEXT3)
+        times.addWidget(self.media_pos)
+        times.addStretch(1)
+        times.addWidget(self.media_dur)
+        lay.addLayout(times)
+        self._media_total = 0
+        return box
+
+    def _build_quick_row(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        self.qt_cast = _Tile("cast", "投屏画面", "打开手机画面窗口")
+        self.qt_pair = _Tile("qr", "无线配对", "手机扫码连局域网")
+        self.qt_files = _Tile("transfer", "文件传输", "电脑与手机互传")
+        self.qt_sms = _Tile("chat", "短信", "在电脑上查看回复")
+        self.qt_cast.clicked.connect(self._on_quick_cast)
+        self.qt_pair.clicked.connect(lambda: self.app.set_page("pair"))
+        self.qt_files.clicked.connect(lambda: self.app.set_page("transfer"))
+        self.qt_sms.clicked.connect(lambda: self.app.set_page("sms"))
+        for t in (self.qt_cast, self.qt_pair, self.qt_files, self.qt_sms):
+            row.addWidget(t, 1)
+        return row
+
+    def _on_quick_cast(self) -> None:
+        if self.app.engine:
+            self.app.show_float_view()
+        else:
+            self.app.connect_usb()
+
+    def _build_notif_card(self) -> QFrame:
+        card = _DashCard(pad=(16, 14, 16, 14), spacing=10)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        t = QLabel("通知")
+        t.setStyleSheet(f"color: {TEXT3}; font-size: 11.5px; font-weight: 600; letter-spacing: .4px;")
+        head.addWidget(t)
+        self.notif_count = _mute("", 11)
+        head.addWidget(self.notif_count)
+        head.addStretch(1)
+        self.btn_clear_notifs = QPushButton("全部清除")
+        self.btn_clear_notifs.setCursor(Qt.PointingHandCursor)
+        self.btn_clear_notifs.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none; color: {TEXT3};"
+            f" font-size: 11px; padding: 0; }}"
+            f"QPushButton:hover {{ color: {TEXT}; }}"
+        )
+        self.btn_clear_notifs.clicked.connect(self._clear_notifs)
+        head.addWidget(self.btn_clear_notifs)
+        card.body.addLayout(head)
+
+        self.notif_empty = QWidget()
+        empty = QVBoxLayout(self.notif_empty)
+        empty.setContentsMargins(0, 0, 0, 0)
+        empty.setSpacing(8)
+        empty.addStretch(1)
+        empty_icon = QLabel()
+        empty_icon.setPixmap(icons.pixmap("bell", 24, "#3C4653"))
+        empty_icon.setAlignment(Qt.AlignCenter)
+        empty.addWidget(empty_icon)
+        empty_title = QLabel("还没有收到手机通知")
+        empty_title.setAlignment(Qt.AlignCenter)
+        empty_title.setStyleSheet(f"color: {TEXT2}; font-size: 12.5px;")
+        empty.addWidget(empty_title)
+        empty_sub = _mute(
+            "手机上开着「MirrorDeck 通知使用权」，微信、短信、外卖的推送就会实时出现在这里",
+            11,
+        )
+        empty_sub.setWordWrap(True)
+        empty_sub.setAlignment(Qt.AlignCenter)
+        empty.addWidget(empty_sub)
+        empty.addStretch(1)
+        card.body.addWidget(self.notif_empty, 1)
+
+        self.notif_host = QWidget()
+        self.notif_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.notif_col = QVBoxLayout(self.notif_host)
+        self.notif_col.setContentsMargins(0, 0, 0, 0)
+        self.notif_col.setSpacing(2)
+        self.notif_col.setAlignment(Qt.AlignTop)
+        card.body.addWidget(self.notif_host, 0)
+        card.body.addStretch(1)
+        self.notif_host.hide()
+
+        # 日志照常收，只是不再摆到首页；要看就点「打开日志文件」
+        self.log_view = self._build_log_view()
+        self.log_view.setParent(self)
+        self.log_view.hide()
+
+        self._notifs: list[dict] = []
+        self._notif_rows: list[_NotifRow] = []
+        self._notif_sig: list[tuple] = []
+        # 本地点过 ✕ 的那几条：USB 通道没法真的清掉手机通知，
+        # 不然 4 秒后它又会长回来
+        self._notif_hidden: set[str] = set()
+        return card
+
+    # ------------------------------------------------------------ 通知数据
+    def on_notification(self, msg: dict) -> None:
+        """手机端推送过来的一条通知（伴侣通道）。"""
+        key = str(msg.get("key") or "")
+        if not key:
+            return
+        if msg.get("t") == "notif-removed" or msg.get("removed"):
+            self.remove_notification(key)
+            return
+        item = {
+            "key": key,
+            "pkg": str(msg.get("pkg") or ""),
+            "app": str(msg.get("app") or "通知"),
+            "title": str(msg.get("title") or ""),
+            "text": str(msg.get("text") or ""),
+            "ts": msg.get("ts") or msg.get("time") or 0,
+        }
+        self._notif_hidden.discard(key)
+        self._notifs = [n for n in self._notifs if n["key"] != key]
+        self._notifs.insert(0, item)
+        del self._notifs[5:]
+        self._notif_sig = []
+        self._render_notifs()
+
+    def sync_notifications(self, items: list[dict]) -> None:
+        """USB 通道：整表快照，变了才重画，免得每秒都在闪。"""
+        clean = [n for n in items if n.get("key")]
+        alive = {n["key"] for n in clean}
+        # 手机上真的没了，就把它从"我点过 ✕"里忘掉，下次同 key 再来还能显示
+        self._notif_hidden &= alive
+        shown = [n for n in clean if n["key"] not in self._notif_hidden][:5]
+        sig = [(n["key"], n.get("title", ""), n.get("text", "")) for n in shown]
+        if sig == self._notif_sig:
+            return
+        self._notif_sig = sig
+        self._notifs = shown
+        self._render_notifs()
+
+    def remove_notification(self, key: str) -> None:
+        before = len(self._notifs)
+        self._notifs = [n for n in self._notifs if n["key"] != key]
+        if len(self._notifs) != before:
+            self._notif_sig = []
+            self._render_notifs()
+
+    def _render_notifs(self) -> None:
+        for row in self._notif_rows:
+            row.setParent(None)
+            row.deleteLater()
+        self._notif_rows = []
+        for i, item in enumerate(self._notifs):
+            if i:
+                sep = QFrame()
+                sep.setFixedHeight(1)
+                sep.setStyleSheet("background: #1E252E; border: none;")
+                self.notif_col.addWidget(sep)
+                self._notif_rows.append(sep)
+            row = _NotifRow(item, self._dismiss_notif)
+            self.notif_col.addWidget(row)
+            self._notif_rows.append(row)
+        n = len(self._notifs)
+        self.notif_count.setText(f"· {n}" if n else "")
+        self.notif_empty.setVisible(n == 0)
+        self.notif_host.setVisible(n > 0)
+        self.btn_clear_notifs.setVisible(n > 0)
+
+    def _dismiss_notif(self, key: str) -> None:
+        self._notif_hidden.add(key)
+        self.remove_notification(key)
+        hook = getattr(self.app, "dismiss_notification", None)
+        if hook:
+            hook(key)
+
+    def _clear_notifs(self) -> None:
+        if not self._notifs:
+            return
+        self._notif_hidden |= {n["key"] for n in self._notifs}
+        self._notifs = []
+        self._notif_sig = []
+        self._render_notifs()
+        hook = getattr(self.app, "dismiss_all_notifications", None)
+        if hook:
+            hook()
+
+    def _open_log_file(self) -> None:
+        from ...core import tools
+        from ...paths import log_path
+
+        try:
+            tools.open_url(str(log_path().parent))
+        except Exception:
+            pass
+
+    def _build_control_card(self) -> QFrame:
+        card = _DashCard(pad=(16, 14, 16, 14), spacing=10)
+        card.body.addLayout(_CardHead("手机控制", "画质与输出", self.app.open_hd_panel))
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.ctrl_vol_down = _ControlTile("volume", "音量 −")
+        self.ctrl_vol_up = _ControlTile("volume", "音量 +")
+        self.ctrl_mute = _ControlTile("volume_off", "静音")
+        self.ctrl_full = _ControlTile("expand", "全屏")
+        self.ctrl_link = _ControlTile("power", "断开", active_color=ERR)
+        self.ctrl_vol_down.clicked.connect(lambda: self._bump_volume(-5))
+        self.ctrl_vol_up.clicked.connect(lambda: self._bump_volume(5))
+        self.ctrl_mute.clicked.connect(lambda: self.app.set_volume(0))
+        self.ctrl_full.clicked.connect(self.app.toggle_cinema_mode)
+        self.ctrl_link.clicked.connect(self.app.disconnect_device)
+        for t in (self.ctrl_vol_down, self.ctrl_vol_up, self.ctrl_mute, self.ctrl_full, self.ctrl_link):
+            row.addWidget(t, 1)
+        card.body.addLayout(row)
+
+        card.body.addWidget(HLine())
+
+        speak = QHBoxLayout()
+        speak.setSpacing(8)
+        ic = QLabel()
+        ic.setPixmap(icons.pixmap("volume", 15, TEXT2))
+        speak.addWidget(ic)
+        label = QLabel("手机当扬声器")
+        label.setStyleSheet(f"color: {TEXT}; font-size: 12.5px;")
+        speak.addWidget(label)
+        speak.addStretch(1)
+        self.sw_audio = ToggleSwitch(checked=CFG.perm("audio"))
+        self.sw_audio.setToolTip("在电脑上播放手机声音（手机静音也不影响）")
+        self.sw_audio.toggled.connect(self.app.set_audio_permission)
+        speak.addWidget(self.sw_audio)
+        card.body.addLayout(speak)
+
+        vol = QHBoxLayout()
+        vol.setSpacing(8)
+        vol.addSpacing(23)
+        self.slider_vol = QSlider(Qt.Horizontal)
+        self.slider_vol.setRange(0, 100)
+        self.slider_vol.setValue(CFG.audio_volume)
+        self.slider_vol.valueChanged.connect(self.app.set_volume)
+        vol.addWidget(self.slider_vol, 1)
+        self.vol_value = _mono(f"{CFG.audio_volume}%", 11, TEXT3)
+        self.vol_value.setFixedWidth(46)
+        self.vol_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        vol.addWidget(self.vol_value)
+        card.body.addLayout(vol)
+        return card
+
+    def _bump_volume(self, delta: int) -> None:
+        self.app.set_volume(max(0, min(100, int(CFG.audio_volume) + delta)))
+
+    def _build_timeline_card(self) -> QFrame:
+        card = _DashCard(pad=(16, 14, 16, 14), spacing=8)
+        card.body.addLayout(_CardHead("时间线", "查看全部", self._open_log_file))
+        self.tl_rows = []
+        self.tl_hint = _mute("还没有操作记录，连上手机后这里会显示连接、截图、录制等动作", 11)
+        self.tl_hint.setWordWrap(True)
+        card.body.addWidget(self.tl_hint)
+        for _ in range(4):
+            holder = QWidget()
+            row = QHBoxLayout(holder)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(8)
+            ic = QLabel()
+            ic.setPixmap(icons.pixmap("dot", 14, "#3E4855"))
+            ic.setFixedWidth(16)
+            row.addWidget(ic, 0, Qt.AlignTop)
+            col = QVBoxLayout()
+            col.setSpacing(1)
+            title = QLabel("—")
+            title.setStyleSheet(f"color: {TEXT2}; font-size: 11.5px;")
+            col.addWidget(title)
+            sub = _mute("", 10.5)
+            col.addWidget(sub)
+            row.addLayout(col, 1)
+            card.body.addWidget(holder)
+            holder.hide()
+            self.tl_rows.append((holder, ic, title, sub))
+        self._events = []
+        return card
+
+    def _push_event(self, title: str, sub: str = "", icon: str = "dot") -> None:
+        rows = getattr(self, "tl_rows", None)
+        if not rows:
+            return
+        self._events.insert(0, (title, sub, icon))
+        del self._events[4:]
+        self.tl_hint.setVisible(not self._events)
+        for i, (holder, ic, t, s) in enumerate(rows):
+            if i < len(self._events):
+                ti, si, ii = self._events[i]
+                holder.show()
+                ic.setPixmap(icons.pixmap(ii, 14, TEXT3))
+                t.setText(ti)
+                t.setToolTip(ti)
+                t.setStyleSheet(f"color: {TEXT2}; font-size: 11.5px;")
+                s.setText(si)
+                s.setVisible(bool(si))
+            else:
+                holder.hide()
 
     def _build_log_view(self) -> QPlainTextEdit:
         self.log_view = QPlainTextEdit()
@@ -523,10 +1194,6 @@ class CastPage(QWidget):
         self.log_view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.log_view.setVisible(False)
         return self.log_view
-
-    def _toggle_log(self, on: bool) -> None:
-        self.log_view.setVisible(bool(on))
-        self.log_toggle.setText("运行日志  ▾" if on else "运行日志  ▸")
 
     # ------------------------------------------------------------- 快捷操作
     def _tile(self, icon_name: str, text: str, cb, tip: str = "") -> QPushButton:
@@ -666,6 +1333,33 @@ class CastPage(QWidget):
 
     def update_media(self, playing: bool, position: int, duration: int, available: bool) -> None:
         self.overlay.set_media(playing, position, duration, available)
+        bar = getattr(self, "media_bar", None)
+        if bar is None:
+            return
+        if not available:
+            self.media_state.setText("未连接")
+            self.media_title.setText("未在播放")
+            self.media_sub.setText("连接后在电脑上控制手机播放")
+            bar.setValue(0)
+            self.media_pos.setText("0:00")
+            self.media_dur.setText("-0:00")
+            return
+
+        def fmt(sec: int) -> str:
+            sec = max(0, int(sec))
+            return f"{sec // 60}:{sec % 60:02d}"
+
+        self.media_state.setText("播放中" if playing else "已暂停")
+        self.media_title.setText("手机正在播放")
+        self.media_sub.setText("空格暂停 · ← → 快进快退")
+        if duration:
+            bar.setValue(int(max(0, min(duration, position)) * 1000 / duration))
+            self.media_pos.setText(fmt(position))
+            self.media_dur.setText("-" + fmt(duration - position))
+        else:
+            bar.setValue(0)
+            self.media_pos.setText("0:00")
+            self.media_dur.setText("-0:00")
 
     def append_log(self, line: str) -> None:
         self.log_view.appendPlainText(line[-160:])
@@ -677,6 +1371,20 @@ class CastPage(QWidget):
             cursor.removeSelectedText()
             cursor.deleteChar()
         self.log_view.verticalScrollBar().setValue(self.log_view.verticalScrollBar().maximum())
+        # 时间线：去掉日期与 [模块] 前缀，只留时刻 + 一句人话
+        stamp, body = "", line
+        try:
+            if len(line) > 19 and line[4] == "-" and line[13] == ":":
+                stamp, body = line[11:19], line[19:]
+        except IndexError:
+            pass
+        body = body.strip()
+        if "]" in body:
+            body = body.split("]", 1)[1].strip()
+        if len(body) > 30:
+            body = body[:29] + "…"
+        if body:
+            self._push_event(body, stamp, "dot")
 
     def refresh(self) -> None:
         cfg = CFG
@@ -727,8 +1435,15 @@ class CastPage(QWidget):
         self._paint_tile(self.tile_clean, self._clean_ui)
         self._paint_tile(self.tile_rec, recording, ERR)
         self.tile_rec.setText("停止" if recording else "录制")
+        # 手机控制方块：没连接就灰掉，别让人点了没反应
+        connected = getattr(self, "_connected", False)
+        for tile in (self.ctrl_vol_down, self.ctrl_vol_up, self.ctrl_mute, self.ctrl_full, self.ctrl_link):
+            tile.set_enabled_look(connected)
+        if hasattr(self, "phone_art"):
+            self.phone_art.set_state(connected, self._battery)
 
     def set_connected(self, connected: bool, name: str = "", sub: str = "", kind: str = "usb") -> None:
+        self._connected = bool(connected)
         if connected:
             self.state_dot.set_color(OK, pulse=True)
             self.state_text.setText("正在投屏")
@@ -736,6 +1451,9 @@ class CastPage(QWidget):
             self.dev_sub.setText(sub or "已连接")
             self.dev_chip.setText("有线" if kind == "usb" else "无线")
             self.dev_chip.set_tone("ok" if kind == "usb" else "info")
+            self.phone_art.set_state(True, self._battery)
+            self.qt_cast.sub.setText("打开手机画面窗口")
+            self._push_event(f"已连接 {name or '手机'}", sub or ("有线" if kind == "usb" else "无线"), "link")
             self.btn_link.setText("断开")
             self.btn_link.setObjectName("Danger")
             self.btn_link.style().unpolish(self.btn_link)
@@ -762,6 +1480,9 @@ class CastPage(QWidget):
             self.dev_sub.setText("等待设备")
             self.dev_chip.setText("未连接")
             self.dev_chip.set_tone("plain")
+            self.phone_art.set_state(False)
+            self.qt_cast.sub.setText("连接手机后打开画面")
+            self.batt_chip.hide()
             self.btn_link.setText("连接")
             self.btn_link.setObjectName("Primary")
             self.btn_link.style().unpolish(self.btn_link)
@@ -811,7 +1532,14 @@ class CastPage(QWidget):
         if bitrate is not None:
             self.stat_bitrate.set_value(f"{bitrate / 1000:.0f} M" if bitrate > 1000 else f"{bitrate} k")
         if battery:
-            self.stat_latency.set_value(f"{battery}%")
+            text = str(battery).strip()
+            if not text.endswith("%"):
+                text += "%"
+            self.stat_latency.set_value(text)
+            self._battery = text
+            self.batt_chip.setText(f"电量 {text}")
+            self.batt_chip.show()
+            self.phone_art.set_state(getattr(self, "_connected", False), text)
         self.stage_panel.set_stats(fps, bitrate, battery)
 
     def set_compact(self, compact: bool) -> None:

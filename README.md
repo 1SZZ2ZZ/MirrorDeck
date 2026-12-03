@@ -1,6 +1,6 @@
 # MirrorDeck
 
-把 Android 手机的画面、声音、短信、相册搬到电脑上，并且能反过来用鼠标操作手机。
+把 Android 手机的画面、声音、通知、短信、相册搬到电脑上，并且能反过来用鼠标操作手机。
 电脑端是原生桌面应用（Python + PySide6），手机端是配套的 Android App，两端通过局域网直连，不经过任何中转服务器。
 
 > 目录里同时给了两套可用的连接方式：
@@ -13,14 +13,14 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.6.3.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.3/MirrorDeck-Setup-v1.6.3.exe) | 安装包，26.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Android 8.0+ | [`MirrorDeck-v1.6.3.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.3/MirrorDeck-v1.6.3.apk) | 手机端安装包，7.0 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.6.4.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.4/MirrorDeck-Setup-v1.6.4.exe) | 安装包，26.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Android 8.0+ | [`MirrorDeck-v1.6.4.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.4/MirrorDeck-v1.6.4.apk) | 手机端安装包，7.0 MB |
 
 免安装版：运行 `build_pc.bat` 生成的 `dist\pc\MirrorDeck\` 是 onedir 目录，整个拷走双击 `MirrorDeck.exe` 即可用。
 
-> 两端版本号需一致（当前 **1.6.3**）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（当前 **1.6.4**）。Android 端包名 `com.yingchuang.cast`。
 
-![投屏页](docs/screenshots/01-cast.png)
+![首页](docs/screenshots/01-cast.png)
 
 | 配对 | 高清设置 |
 | --- | --- |
@@ -29,6 +29,21 @@
 ---
 
 ## 更新日志
+
+### v1.6.4 — 首页改成看板，手机通知直接摆在电脑上
+
+- **首页重做**：原来是一整块黑画布 + 底部控制条，现在换成看板：左边一张设备卡（手机机身、名称、在线状态、
+  电量环、帧率 / 码率 / 电量三个读数、右侧正在播放的媒体卡带进度与上一首 / 暂停 / 下一首），
+  下面四个快捷方块（投屏画面 / 无线配对 / 文件传输 / 短信）和通知卡；右边是手机控制（音量、静音、全屏、断开、
+  手机当扬声器）、快捷操作、快捷键、时间线。画面仍在独立窗口里，不受影响。
+- **「运行日志」卡换成「通知」卡**：手机上的推送实时出现在首页，一行一条（应用色块 + 应用名·时间 + 标题 + 正文），
+  最多留 5 条，悬停出现 ✕ 单条移除，右上角「全部清除」。没有通知时是空态提示。
+  - **二维码连的伴侣通道**：手机端 `NotificationListenerService` 收到通知就推过来，点 ✕ / 全部清除会真的清掉手机通知栏里那条；
+  - **数据线连的 ADB 通道**：电脑每 4 秒问一次手机通知栏（先在手机上 `grep` 过，只回传标题正文约 20KB，
+    不是 800KB 全量 dump），微信、短信、外卖、快递都能读到。
+- **日志没丢**：仍然写进 `%APPDATA%\MirrorDeck\logs\mirror.log`，时间线右上角「查看全部」可以打开日志目录。
+- **导航「投屏」改名「首页」**，语义跟着新布局走。
+- 版本 1.6.4（`versionCode 27`）。
 
 ### v1.6.3 — 默认就是原生画质，不再"二次缩小"
 
@@ -281,6 +296,7 @@
 | 音频转发（静音也出声） | 采集的是“播放流”，手机静音/音量为 0 时电脑照样有声 | 两套通道都支持 |
 | 反向控制 | 鼠标点击、拖拽映射为触摸；右键返回 | 两套通道都支持 |
 | 短信 | 列表 + 对话气泡，一键复制验证码 | ADB / 扫码 |
+| 手机通知 | 首页实时显示手机推送，可单条移除 / 全部清除 | ADB（4 秒轮询）/ 扫码（实时推送） |
 | 相册 | 缩略图网格，可预览、复制路径、传输到电脑 | ADB / 扫码 |
 | 双向剪贴板 | 复制即同步，双向 | 两套通道都支持 |
 | 画面录制 | 一键录成 mp4，水印可烧录 | 需要 ffmpeg |

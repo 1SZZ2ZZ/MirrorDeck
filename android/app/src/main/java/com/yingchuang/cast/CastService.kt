@@ -459,6 +459,8 @@ class CastService : Service() {
             return
         }
         net = client
+        // 已经连上电脑了，把攒着的手机通知补发过去，之后来一条推一条
+        NotificationBridge.attach { sendJsonBg(it) }
         client.sendJson(JSONObject().apply {
             put("t", "hello")
             put("token", curToken)
@@ -1038,6 +1040,8 @@ class CastService : Service() {
                 msg.optDouble("x", 0.5).toFloat(),
                 msg.optDouble("y", 0.5).toFloat()
             )
+            "notif-dismiss" -> NotificationBridge.dismiss(msg.optString("key"))
+            "notif-dismiss-all" -> NotificationBridge.dismissAll()
             "cinema" -> {
                 val newVfr = msg.optBoolean("vfr", vfr)
                 val newHdr = msg.optBoolean("hdr", hdr)
@@ -1598,6 +1602,7 @@ class CastService : Service() {
         paused = false
         transferring = false
         isRunning = false
+        NotificationBridge.detach()
         session.incrementAndGet()
         pendingConfig = null
         audio?.stop(); audio = null

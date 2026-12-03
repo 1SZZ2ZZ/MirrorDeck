@@ -7,7 +7,7 @@ from pathlib import Path
 
 APP_NAME = "MirrorDeck"
 APP_ID = "MirrorDeck"
-VERSION = "1.6.3"
+VERSION = "1.6.4"
 
 
 def project_root() -> Path:
