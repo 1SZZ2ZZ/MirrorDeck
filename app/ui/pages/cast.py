@@ -918,10 +918,10 @@ class CastPage(QWidget):
     def _build_quick_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(14)
-        self.qc_cast = QuickCard("cast", "投屏")
+        self.qc_cast = QuickCard("mirror", "投屏")
         self.qc_files = QuickCard("send", "发送文件")
         self.qc_clip = QuickCard("clipboard", "发送剪贴板")
-        self.qc_find = QuickCard("locate", "查找手机")
+        self.qc_find = QuickCard("ring", "查找手机")
         self.qc_cast.clicked.connect(self._on_quick_cast)
         self.qc_files.clicked.connect(lambda: self.app.set_page("transfer"))
         self.qc_clip.clicked.connect(self._send_clipboard)
@@ -1531,7 +1531,7 @@ class CastPage(QWidget):
 
         card.body.addWidget(HLine())
 
-        self.row_speaker = SwitchRow("volume", "手机作为扬声器", False, lock="需要手机端")
+        self.row_speaker = SwitchRow("speaker", "手机作为扬声器", False, lock="需要手机端")
         self.row_play_phone = SwitchRow("music", "在手机上播放", False, lock="需要手机端")
         self.row_play_pc = SwitchRow("volume", "在此电脑上播放手机声音", CFG.perm("audio"))
         self.row_play_pc.switch.toggled.connect(self.app.set_audio_permission)

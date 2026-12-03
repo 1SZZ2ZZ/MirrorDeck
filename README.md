@@ -13,12 +13,12 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.6.7.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.7/MirrorDeck-Setup-v1.6.7.exe) | 安装包，27.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Android 8.0+ | [`MirrorDeck-v1.6.7.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.7/MirrorDeck-v1.6.7.apk) | 手机端安装包，6.8 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.6.8.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.8/MirrorDeck-Setup-v1.6.8.exe) | 安装包，27.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Android 8.0+ | [`MirrorDeck-v1.6.8.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.8/MirrorDeck-v1.6.8.apk) | 手机端安装包，6.8 MB |
 
 免安装版：运行 `build_pc.bat` 生成的 `dist\pc\MirrorDeck\` 是 onedir 目录，整个拷走双击 `MirrorDeck.exe` 即可用。
 
-> 两端版本号需一致（当前 **1.6.7**）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（当前 **1.6.8**）。Android 端包名 `com.yingchuang.cast`。
 
 ![首页](docs/screenshots/01-cast.png)
 
@@ -29,6 +29,12 @@
 ---
 
 ## 更新日志
+
+### v1.6.8 — 首页图标换成参考项目原图标
+
+- **红框圈出的图标全部换成参考项目 `Icons.qml` 的原始路径**：勿扰、手电筒、蓝牙、热点（地球）、手机作为扬声器、在手机上播放、四个动作卡（投屏 / 纸飞机 / 剪贴板 / 铃铛）、两张相机卡、键盘、通知空态铃铛。
+- **图标解析补上 SVG 圆弧**：`svgpath` 现在支持 `A/a` 圆弧（换算成贝塞尔），参考项目路径可原样绘制，统一 24 网格、描边 1.8。
+- 布局、功能与 v1.6.7 一致。
 
 ### v1.6.7 — 首页照参考项目重排
 
@@ -683,7 +689,7 @@ build-apk.bat
 | 命令 | 作用 |
 | --- | --- |
 | `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（86.7 MB）+ `dist\MirrorDeck-PC-v1.6.7.zip`（36.3 MB） |
-| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.7.exe`（27.2 MB） |
+| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.8.exe`（27.2 MB） |
 | `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传两个安装包；加 `-DryRun` 只看计划不动远程 |
 
 发版前把版本号改在两处：`app/paths.py` 的 `VERSION` 与 `android/app/build.gradle.kts` 的 `versionName`，
