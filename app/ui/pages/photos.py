@@ -336,7 +336,7 @@ class PhotosPage(QWidget):
             self._show_hint(
                 "还没有连接设备",
                 "连上手机后即可在这里浏览相册，选中照片直接传到电脑。",
-                [("USB 连接", self.app.connect_usb), ("扫码配对", lambda: self.app.set_page("pair"))],
+                [("USB 连接", self.app.connect_usb), ("扫码配对", self.app.open_pairing)],
             )
             return
         self._set_actions_visible(True)

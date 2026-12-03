@@ -2,9 +2,47 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
+
+from .svgpath import parse_path
 
 from .theme import TEXT2
+
+# 首页那只房子：直接把设计给的 SVG 路径搬进来（viewBox 1024），按 24×24 缩放绘制
+_HOME_SVG = (
+    "M992.113 443.116l-388.67-404.17C579.333 13.908 547.01 0 512.44 0c-34.582 0-66.899 13.777-91.012 "
+    "38.946L32.895 443.116C-7.243 484.84-2.086 520.882 4.543 535.982c4.763 10.73 20.668 40.002 66.636 "
+    "40.002h56.961v310.904c0 69.112 48.621 134.248 118.258 136.986v0.126h75.182c70.321 0 93.534-46.117 "
+    "94.612-113.968l0.205-0.131V694.937c0-35.243-5.3-54.976 30.737-54.976h130.751c36.025 0 30.668 "
+    "19.613 30.668 54.976l0.046 133.467h-0.046v76.625c0 3.565-0.045 8.066 0.069 13.223v0.913l0.023 "
+    "0.017c0.873 36.721 9.755 104.812 94.606 104.812h75.188v-0.125c69.665-2.704 118.309-67.857 "
+    "118.309-136.986V575.978h56.96c45.97 0 61.868-29.396 66.637-40.001 6.612-15.095 "
+    "11.775-51.137-28.232-92.86zM965.1 512H832.616v374.894c0 35.243-22.785 72.991-58.821 "
+    "72.991h-73.933c-21.443-0.878-26.486-9.88-27.41-25.945v-21.786c0.034-2.299 0.068-4.655 "
+    "0.068-7.12V828.41h-0.069V694.943c0-70.607-22.658-118.965-94.72-118.965H446.997c-72.061 "
+    "0-94.72 48.37-94.72 118.965v239.864c-1.107 16.356-6.76 25.21-30.828 25.21h-70.596c-35.99-0.063-58.73"
+    "-37.777-58.73-72.986V512.137H59.634c-1.192 0 0.93 0.131 0 0 2.259-3.845 14.455-18.152 "
+    "20.81-24.77L469.114 83.46c11.53-12.185 27.942-19.475 43.852-19.338 15.899-0.132 31.262 7.284 "
+    "42.916 19.338l388.54 403.771"
+)
+_SVG_CACHE: dict[str, QPainterPath] = {}
+
+
+def _svg_scaled(data: str, box: float = 19.0) -> QPainterPath:
+    """把 1024 的路径等比缩进 24×24 画布中央的一块 box 里。"""
+    cached = _SVG_CACHE.get(data)
+    if cached is not None:
+        return cached
+    src = parse_path(data)
+    rect = src.boundingRect()
+    span = max(rect.width(), rect.height()) or 1.0
+    scale = box / span
+    tr = QTransform()
+    tr.translate(12.0 - rect.center().x() * scale, 12.0 - rect.center().y() * scale)
+    tr.scale(scale, scale)
+    out = tr.map(src)
+    _SVG_CACHE[data] = out
+    return out
 
 
 def _pen(p: QPainter, color: str, w: float) -> None:
@@ -28,7 +66,32 @@ def _draw(name: str, p: QPainter, color: str) -> None:
     w = 1.7
     _pen(p, color, w)
 
-    if name == "cast":
+    if name == "home":
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(color))
+        p.drawPath(_svg_scaled(_HOME_SVG))
+        return
+
+    if name == "next":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(QPolygonF([QPointF(7.4, 5.6), QPointF(15.2, 12.0), QPointF(7.4, 18.4)]))
+        p.drawRoundedRect(QRectF(15.6, 5.6, 1.8, 12.8), 0.9, 0.9)
+
+    elif name == "prev":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(QPolygonF([QPointF(16.6, 5.6), QPointF(8.8, 12.0), QPointF(16.6, 18.4)]))
+        p.drawRoundedRect(QRectF(6.6, 5.6, 1.8, 12.8), 0.9, 0.9)
+
+    elif name == "music":
+        _pen(p, color, w)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(8.8, 17.0), 2.6, 2.2)
+        _line(p, 11.4, 17.0, 11.4, 5.4)
+        _line(p, 11.4, 5.4, 17.0, 7.0)
+
+    elif name == "cast":
         _rr(p, 3.0, 4.6, 18.0, 12.4, 2.4)
         _line(p, 8.6, 20.6, 15.4, 20.6)
         _line(p, 12.0, 17.0, 12.0, 20.6)
@@ -191,19 +254,26 @@ def _draw(name: str, p: QPainter, color: str) -> None:
         p.drawPath(path)
 
     elif name == "wifi":
-        for r in (8.4, 5.6, 2.8):
-            p.drawArc(QRectF(12 - r, 17.2 - r, r * 2, r * 2), 42 * 16, 96 * 16)
+        # 参考项目 Icons.qml 的原样几何：三段同心圆弧（圆心 12,20，半径 15/10/5）+ 底部小点
+        _pen(p, color, 1.8)
+        for r in (15.0, 10.0, 5.0):
+            box = QRectF(12 - r, 20 - r, r * 2, r * 2)
+            if r == 15.0:
+                p.drawArc(box, 138.19 * 16, -96.38 * 16)
+            else:
+                p.drawArc(box, 135.57 * 16, -91.14 * 16)
+        p.setPen(Qt.NoPen)
         p.setBrush(QColor(color))
-        p.drawEllipse(QPointF(12.0, 17.2), 1.25, 1.25)
+        p.drawEllipse(QPointF(12.0, 20.0), 0.9, 0.9)
         p.setBrush(Qt.NoBrush)
 
     elif name == "usb":
-        _line(p, 12.0, 20.8, 12.0, 8.4)
-        p.drawEllipse(QPointF(12.0, 5.6), 2.1, 2.1)
-        _line(p, 12.0, 15.4, 8.0, 12.2)
-        p.drawEllipse(QPointF(7.4, 11.2), 1.4, 1.4)
-        _line(p, 12.0, 12.6, 16.2, 9.4)
-        p.drawRect(QRectF(15.2, 6.6, 2.4, 2.4))
+        # 参考项目 Icons.qml 的 usb：上面两根针、圆角插头、下面一根线
+        _pen(p, color, 1.8)
+        _line(p, 10.0, 3.0, 10.0, 7.0)
+        _line(p, 14.0, 3.0, 14.0, 7.0)
+        p.drawRoundedRect(QRectF(7.0, 7.0, 10.0, 7.0), 2.0, 2.0)
+        _line(p, 12.0, 14.0, 12.0, 21.0)
 
     elif name == "close":
         _line(p, 6.4, 6.4, 17.6, 17.6)
@@ -216,6 +286,14 @@ def _draw(name: str, p: QPainter, color: str) -> None:
     elif name == "chevron":
         _line(p, 9.6, 5.4, 16.2, 12.0)
         _line(p, 16.2, 12.0, 9.6, 18.6)
+
+    elif name == "chevron_down":
+        _line(p, 5.8, 9.6, 12.0, 15.6)
+        _line(p, 12.0, 15.6, 18.2, 9.6)
+
+    elif name == "chevron_up":
+        _line(p, 5.8, 14.4, 12.0, 8.4)
+        _line(p, 12.0, 8.4, 18.2, 14.4)
 
     elif name == "lock":
         _rr(p, 4.8, 10.6, 14.4, 10.2, 2.4)

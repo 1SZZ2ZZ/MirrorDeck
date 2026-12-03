@@ -150,6 +150,8 @@ class Config:
         self.embed_window: bool = True
         self.float_window: bool = True
         self.auto_reconnect: bool = True
+        self.notify_toast: bool = True
+        self.onboarded: bool = False
         self.last_serial: str = ""
         self.show_stats: bool = True
         self.load()
@@ -189,6 +191,8 @@ class Config:
         self.embed_window = bool(raw.get("embed_window", True))
         self.float_window = bool(raw.get("float_window", True))
         self.auto_reconnect = bool(raw.get("auto_reconnect", True))
+        self.notify_toast = bool(raw.get("notify_toast", True))
+        self.onboarded = bool(raw.get("onboarded", False))
         self.last_serial = str(raw.get("last_serial", "") or "")
         self.show_stats = bool(raw.get("show_stats", True))
 
@@ -209,6 +213,8 @@ class Config:
             "embed_window": self.embed_window,
             "float_window": self.float_window,
             "auto_reconnect": self.auto_reconnect,
+            "notify_toast": self.notify_toast,
+            "onboarded": self.onboarded,
             "last_serial": self.last_serial,
             "show_stats": self.show_stats,
         }

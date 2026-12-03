@@ -55,8 +55,87 @@ object MediaBridge {
         return Triple(playing, pos, dur)
     }
 
-    /** act: play_pause / play / pause / seek(ratio) / skip(sec) */
+    /** 播放器卡要的一整份状态：曲名、歌手、应用名、音量。 */
+    data class Snap(
+        val has: Boolean,
+        val playing: Boolean,
+        val pos: Long,
+        val dur: Long,
+        val title: String,
+        val artist: String,
+        val app: String,
+        val pkg: String,
+        val volume: Int,
+        val muted: Boolean
+    )
+
+    private var lastVolume = 50
+
+    fun volumePercent(ctx: Context): Pair<Int, Boolean> {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        if (cur > 0) lastVolume = Math.round(cur * 100f / max)
+        return Pair(Math.round(cur * 100f / max), cur == 0)
+    }
+
+    fun inspect(ctx: Context): Snap {
+        val (vol, muted) = volumePercent(ctx)
+        val c = pick(ctx)
+            ?: return Snap(false, false, 0, 0, "", "", "", "", vol, muted)
+        val pkg = c.packageName.orEmpty()
+        val md = c.metadata
+        val dur = md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+        var pos = c.playbackState?.position ?: 0L
+        if (pos < 0) pos = 0
+        val label = try {
+            val info = ctx.packageManager.getApplicationInfo(pkg, 0)
+            ctx.packageManager.getApplicationLabel(info).toString()
+        } catch (e: Exception) {
+            pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+        }
+        return Snap(
+            true,
+            c.playbackState?.state == PlaybackState.STATE_PLAYING,
+            pos,
+            dur,
+            md?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty(),
+            md?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(),
+            label,
+            pkg,
+            vol,
+            muted
+        )
+    }
+
+    /** act: play_pause / play / pause / next / prev / seek(ratio) / skip(sec) / volume(sec=音量 0-100) / mute_toggle */
     fun command(ctx: Context, act: String, ratio: Float, sec: Int): Boolean {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        when (act) {
+            "volume" -> {
+                am.setStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    Math.round(max * sec.coerceIn(0, 100) / 100f),
+                    0
+                )
+                return true
+            }
+            "mute_toggle" -> {
+                val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                if (cur > 0) {
+                    lastVolume = Math.round(cur * 100f / max)
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 0, 0)
+                } else {
+                    am.setStreamVolume(
+                        android.media.AudioManager.STREAM_MUSIC,
+                        Math.round(max * lastVolume.coerceIn(5, 100) / 100f),
+                        0
+                    )
+                }
+                return true
+            }
+        }
         val c = pick(ctx) ?: return false
         val tc = c.transportControls ?: return false
         val state = c.playbackState
@@ -163,6 +242,8 @@ class MediaListenerService : NotificationListenerService() {
             put("title", title.trim().take(120))
             put("text", text.trim().take(220))
             put("ts", sbn.postTime)
+            // 真图标，电脑端居中裁成圆角小方块；同一应用只编码一次
+            AppIcons.base64(applicationContext, pkg)?.let { put("icon", it) }
         }
     }
 

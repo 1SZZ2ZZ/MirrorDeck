@@ -533,14 +533,19 @@ class CastService : Service() {
                 val mb = videoBytes / (1024 * 1024)
                 // 手机端播放进度：电脑端据此画进度条、支持拖动跳转
                 runCatching {
-                    val (playing, pos, dur) = MediaBridge.snapshot(this)
-                    val ok = dur > 0
+                    val snap = MediaBridge.inspect(this)
                     net?.sendJson(JSONObject().apply {
                         put("t", "media")
-                        put("ok", ok)
-                        put("playing", playing)
-                        put("pos", pos)
-                        put("dur", dur)
+                        put("ok", snap.has)
+                        put("playing", snap.playing)
+                        put("pos", snap.pos)
+                        put("dur", snap.dur)
+                        put("title", snap.title)
+                        put("artist", snap.artist)
+                        put("app", snap.app)
+                        put("pkg", snap.pkg)
+                        put("volume", snap.volume)
+                        put("muted", snap.muted)
                     })
                 }
                 mainHandler.post {
@@ -1089,9 +1094,9 @@ class CastService : Service() {
             "media_cmd" -> {
                 val act = msg.optString("act")
                 val ratio = msg.optDouble("ratio", 0.0).toFloat()
-                val sec = msg.optInt("sec", 10)
+                val sec = msg.optInt("sec", if (act == "volume") msg.optInt("level", 50) else 10)
                 val ok = MediaBridge.command(this, act, ratio, sec)
-                if (!ok) {
+                if (!ok && act != "volume" && act != "mute_toggle") {
                     sendJsonBg(JSONObject().apply {
                         put("t", "info")
                         put("level", "warn")
@@ -1139,7 +1144,7 @@ class CastService : Service() {
             "reject" -> {
                 teardown(notifyPc = false)
                 if (msg.optString("reason") == "code") {
-                    CastState.update("配对码不对", "对着电脑屏幕重新输一遍；点过刷新的话码已经换了", false)
+                    CastState.update("配对信息不对", "电脑端可能刷新过二维码，重新扫一次即可", false)
                 } else {
                     CastState.update("二维码已过期", "电脑端刷新过二维码，请重新扫一次", false)
                 }
@@ -1637,7 +1642,7 @@ object CastState {
     var status: String = "未连接"
         private set
     @Volatile
-    var detail: String = "在电脑上打开「MirrorDeck」，点“扫码配对”"
+    var detail: String = "在电脑上打开「MirrorDeck」→「配对」，手机扫码或点「附近的电脑」"
         private set
     @Volatile
     var active: Boolean = false
@@ -1699,7 +1704,7 @@ object CastState {
         metricsListener?.invoke()
     }
 
-    fun reset() = update("未连接", "在电脑上打开「MirrorDeck」，点“扫码配对”", false)
+    fun reset() = update("未连接", "在电脑上打开「MirrorDeck」→「配对」，手机扫码或点「附近的电脑」", false)
 }
 
 /** AudioPlaybackCapture → AAC(ADTS)，抓的是播放流，静音不影响。 */

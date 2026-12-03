@@ -11,6 +11,12 @@ from pathlib import Path
 
 ROOT = Path(SPECPATH)
 
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules  # noqa: E402
+
+# WinRT 是命名空间包，模块图不会自动扫进去；不显式收集，打包后就弹不出系统通知
+winrt_mods = collect_submodules("winrt")
+winrt_data = collect_data_files("winrt", include_py_files=True)
+
 KEEP_BIN = ["adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll"]
 SKIP_SCRCPY = {
     "adb.exe",
@@ -59,7 +65,6 @@ excludes = [
     "http",
     "xml",
     "sqlite3",
-    "asyncio",
     "multiprocessing",
     "numpy",
     "setuptools",
@@ -72,8 +77,8 @@ a = Analysis(
     [str(ROOT / "run.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=datas,
-    hiddenimports=["qrcode", "qrcode.constants"],
+    datas=datas + winrt_data,
+    hiddenimports=["qrcode", "qrcode.constants"] + winrt_mods,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

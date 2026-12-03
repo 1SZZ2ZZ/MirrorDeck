@@ -8,22 +8,17 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.text.InputFilter
-import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -58,7 +53,9 @@ class MainActivity : AppCompatActivity() {
     )
 
     private lateinit var content: FrameLayout
+    private lateinit var rootFrame: FrameLayout
     private lateinit var bottomBar: LinearLayout
+    private var onboarding: OnboardingOverlay? = null
     private val pages = LinkedHashMap<String, TabPage>()
     private val tabItems = HashMap<String, LinearLayout>()
     private var currentKey = "home"
@@ -113,6 +110,12 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildShell()
+        val onboarded = PhonePrefs.of(this).onboarded
+        if (!onboarded) {
+            // 第一次打开：权限留给引导逐条要，别一进来就弹一串系统弹窗
+            rootFrame.post { showOnboarding() }
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 12)
@@ -120,6 +123,52 @@ class MainActivity : AppCompatActivity() {
         }
         // 电脑端「短信 / 相册」页要读这两类数据，先把权限要到手，否则那边只会看到空白
         askLibraryPermissions()
+    }
+
+    // ------------------------------------------------------------------ 首次设置
+    fun showOnboarding() {
+        if (onboarding != null) return
+        val ov = OnboardingOverlay(this)
+        onboarding = ov
+        rootFrame.addView(
+            ov,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ),
+        )
+        ov.alpha = 0f
+        ov.animate().alpha(1f).setDuration(180).start()
+    }
+
+    fun closeOnboarding() {
+        val ov = onboarding ?: return
+        onboarding = null
+        PhonePrefs.of(this).onboarded = true
+        rootFrame.removeView(ov)
+        pages[currentKey]?.onShow()
+    }
+
+    fun onboardingRefresh() {
+        onboarding?.refreshPermissions()
+    }
+
+    override fun onBackPressed() {
+        val ov = onboarding
+        if (ov != null) {
+            ov.back()
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        onboardingRefresh()
     }
 
     private fun askLibraryPermissions() {
@@ -145,6 +194,7 @@ class MainActivity : AppCompatActivity() {
         CastState.listener = stateListener
         CastState.metricsListener = metricsListener
         dispatchTick()
+        onboardingRefresh()
     }
 
     override fun onPause() {
@@ -160,29 +210,8 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------ 壳
     private fun buildShell() {
-        val frame = FrameLayout(this)
-
-        frame.addView(
-            ImageView(this).apply {
-                setImageResource(R.drawable.app_bg)
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                setBackgroundColor(Ui.BG)
-            },
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            ),
-        )
-        frame.addView(
-            View(this).apply {
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(0x660B0E13.toInt(), 0xAD0B0E13.toInt(), 0xF00B0E13.toInt()),
-                )
-            },
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            ),
-        )
+        val frame = FrameLayout(this).apply { setBackgroundColor(Ui.BG) }
+        rootFrame = frame
 
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content = FrameLayout(this)
@@ -284,6 +313,8 @@ class MainActivity : AppCompatActivity() {
         paintTabs()
     }
 
+    fun page(key: String): TabPage? = pages[key]
+
     private fun dispatchTick() {
         pages[currentKey]?.onTick()
     }
@@ -310,78 +341,8 @@ class MainActivity : AppCompatActivity() {
         askConfirm(info)
     }
 
-    fun askPairCode(host: String? = null, name: String? = null) {
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            filters = arrayOf(InputFilter.LengthFilter(6))
-            textSize = 26f
-            setTextColor(Ui.TEXT)
-            gravity = Gravity.CENTER
-            letterSpacing = 0.28f
-            includeFontPadding = false
-            setHint("000000")
-            setHintTextColor(0xFF39424F.toInt())
-            setPadding(0, Ui.dp(this@MainActivity, 9), 0, Ui.dp(this@MainActivity, 11))
-            background = Ui.ink(this@MainActivity, 0xFF0F1319.toInt(), 13f, 1, 0xFF333C48.toInt())
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(Ui.caption(this@MainActivity, "电脑屏幕上的 6 位数字", 11.5f, Ui.TEXT3).apply {
-                setPadding(Ui.dp(this@MainActivity, 2), 0, 0, Ui.dp(this@MainActivity, 7))
-            })
-            addView(input, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@MainActivity, 64)
-            ))
-        }
-        val target = if (name.isNullOrBlank()) "电脑" else name
-        val dlg = sheet(
-            title = "输入「$target」的配对码",
-            message = "电脑端「无线配对」页上那 6 位数字。手机和电脑要在同一个 Wi-Fi。",
-            content = box,
-            confirmText = "找这台电脑",
-        ) { d ->
-            val code = input.text.toString().trim()
-            if (code.length != 6) {
-                toast("配对码是 6 位数字")
-                return@sheet
-            }
-            d.dismiss()
-            discoverByCode(code, host)
-        }
-        input.requestFocus()
-        dlg.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-    }
-
-    private fun discoverByCode(code: String, preferHost: String?) {
-        CastState.update("正在找电脑…", "在同一 Wi-Fi 下广播查找这台电脑", true)
-        Thread({
-            val result = LanDiscovery.find(this, code)
-            runOnUiThread {
-                var list = result.beacons
-                if (preferHost != null) {
-                    val exact = list.firstOrNull { it.host == preferHost }
-                    if (exact != null) list = listOf(exact)
-                }
-                when {
-                    list.isEmpty() && result.denied -> CastState.update(
-                        "配对码不对",
-                        "对着电脑屏幕重新输一遍；如果刚点过刷新，码已经换了",
-                        false,
-                    )
-                    list.isEmpty() -> CastState.update(
-                        "没找到电脑",
-                        "确认手机与电脑连的是同一个 Wi-Fi、电脑端「无线配对」页开着，且防火墙放行了本程序",
-                        false,
-                    )
-                    list.size == 1 -> askConfirm(toBeaconInfo(list.first(), code))
-                    else -> pickBeacon(list, code)
-                }
-            }
-        }, "lan-discovery").start()
-    }
-
     fun connectTo(device: PairedDevice) {
-        CastState.update("正在连接 ${device.name}…", "用记下的配对码直接连", true)
+        CastState.update("正在连接 ${device.name}…", "用记下的凭据直接连", true)
         Thread({
             val ok = runCatching {
                 java.net.Socket().use { s ->
@@ -402,7 +363,7 @@ class MainActivity : AppCompatActivity() {
 
     fun connectToBeacon(beacon: PcBeacon) {
         // 电脑停在配对页时会随广播下发一个两分钟有效的令牌，点一下就能连；
-        // 没带令牌（说明你人在电脑前但没开配对页）才退回到输配对码。
+        // 没带令牌（说明电脑没停在配对页）就退回已配对过的凭据，或者提示去扫码。
         if (beacon.open && beacon.token.isNotBlank()) {
             askConfirm(PairInfo(beacon.host, beacon.port, beacon.token, beacon.name))
             return
@@ -411,41 +372,13 @@ class MainActivity : AppCompatActivity() {
         if (known != null && known.code.isNotBlank()) {
             askConfirm(toBeaconInfo(beacon, known.code))
         } else {
-            askPairCode(beacon.host, beacon.name)
+            toast("这台电脑还没准备好：在电脑端打开「配对」页，或直接扫码连接")
         }
     }
 
     private fun toBeaconInfo(b: PcBeacon, code: String): PairInfo {
-        if (!b.verified) toast("连上后再验配对码，输错会提示")
+        if (!b.verified) toast("连上后会校验配对信息，不对会提示")
         return PairInfo(b.host, b.port, "", b.name, code)
-    }
-
-    private fun pickBeacon(beacons: List<PcBeacon>, code: String) {
-        val list = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            for (b in beacons) {
-                addView(TextView(this@MainActivity).apply {
-                    text = "${b.name}\n${b.host}"
-                    setTextColor(Ui.TEXT)
-                    textSize = 14f
-                    setLineSpacing(Ui.dp(this@MainActivity, 3).toFloat(), 1f)
-                    setPadding(Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 12), Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 12))
-                    background = Ui.ink(this@MainActivity, 0xFF1B212A.toInt(), 12f, 1, Ui.BORDER)
-                    setOnClickListener { askConfirm(toBeaconInfo(b, code)) }
-                }, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = Ui.dp(this@MainActivity, 8) })
-            }
-        }
-        sheet(
-            title = "找到 ${beacons.size} 台电脑",
-            message = "点一台开始连接。",
-            content = list,
-            confirmText = "重输配对码",
-        ) { d ->
-            d.dismiss()
-            askPairCode()
-        }
     }
 
     fun askConfirm(info: PairInfo) {

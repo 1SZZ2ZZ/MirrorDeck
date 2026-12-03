@@ -7,10 +7,21 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QGuiApplication,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication,
+    QSystemTrayIcon,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -26,15 +37,18 @@ from ..constants import SAFE_HD, hd_summary, max_side_of
 from ..core import tools
 from ..core import logbook
 from ..core import notify
+from ..core import appicons
+from ..core import wintoast
 from ..core.adb import ADB, Device
 from ..core.async_task import AsyncBridge
 from ..core.audio_out import AudioPlayer
 from ..core.cinema import DENOISE_LABELS, FILL_LABELS, KeepAwake
 from ..core.decoder import StreamDecoder
 from ..core.pairing import PairServer
+from ..core.playback import AdbPlayback
 from ..core.recorder import FrameRecorder, draw_watermark, record_path, save_snapshot
 from ..core.scrcpy_session import ScrcpySession, WindowEmbedder
-from ..paths import VERSION, config_path
+from ..paths import VERSION, config_path, project_root
 from ..settings import CFG, HDConfig
 from . import icons
 from .float_view import FloatView
@@ -92,6 +106,50 @@ def app_icon() -> QIcon:
     return ic
 
 
+class PairFab(QWidget):
+    """参考项目导航栏底部的「配对新设备」：一颗圆形的 + 按钮。"""
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(60, 44)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("配对新设备")
+        self._hover = False
+        self._on = False
+
+    def set_active(self, on: bool) -> None:
+        self._on = on
+        self.update()
+
+    def enterEvent(self, e) -> None:
+        self._hover = True
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e) -> None:
+        self._hover = False
+        self.update()
+        super().leaveEvent(e)
+
+    def mouseReleaseEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        r = QRectF((self.width() - 34) / 2, (self.height() - 34) / 2, 34, 34)
+        bg = "#4A3A24" if self._hover else ("#44351F" if self._on else "#3A2F1F")
+        p.setPen(QPen(QColor("#6B5327"), 1) if self._on else Qt.NoPen)
+        p.setBrush(QColor(bg))
+        p.drawEllipse(r)
+        p.drawPixmap(int(r.center().x() - 8), int(r.center().y() - 8), icons.pixmap("plus", 16, ACCENT))
+
+
 class LogoMark(QWidget):
     def __init__(self, size: int = 34, parent=None):
         super().__init__(parent)
@@ -136,14 +194,13 @@ class StatusPill(QFrame):
 
 class MainWindow(QMainWindow):
     PAGES = (
-        ("cast", "首页", "cast"),
-        ("pair", "配对", "qr"),
+        ("cast", "首页", "home"),
         ("sms", "短信", "chat"),
         ("photos", "相册", "image"),
     )
     TITLES = {
         "cast": ("屏幕投送", "把手机画面与声音实时送到这台电脑"),
-        "pair": ("无线配对", "手机扫码即可连接，无需数据线"),
+        "pair": ("连接手机", "手机扫码，或从「附近的电脑」里点这台电脑"),
         "sms": ("短信", "在电脑上查看与复制手机短信"),
         "photos": ("相册", "浏览手机照片并传输到电脑"),
         "transfer": ("文件传输", "电脑与手机互传文件，拖进窗口即可发送"),
@@ -183,6 +240,12 @@ class MainWindow(QMainWindow):
         self._frames_this_session = 0
         self._media_ready = False
         self._media_hinted = False
+        # ADB 通道没有长连接，只能定时去查手机上的播放会话
+        self.playback: AdbPlayback | None = None
+        self._media_busy = False
+        self._media_timer = QTimer(self)
+        self._media_timer.setInterval(2000)
+        self._media_timer.timeout.connect(self._media_tick)
         self._frame_timer = QTimer(self)
         self._frame_timer.setInterval(1000)
         self._frame_timer.timeout.connect(self._check_first_frame)
@@ -235,6 +298,13 @@ class MainWindow(QMainWindow):
         self._notif_timer.timeout.connect(self._poll_notifications)
         self._notif_busy = False
         self._notif_seen: dict[str, tuple] = {}
+        self._notif_dumped = False
+
+        # Windows 系统通知：手机来消息时也弹到通知中心（点一下把窗口叫回来）
+        self._toast_ready = wintoast.init(str(project_root() / "app" / "assets" / "mti-cast.ico"))
+        self._toast_device = ""
+        self._tray: QSystemTrayIcon | None = None
+        wintoast.signals.activated.connect(self._on_toast_clicked)
 
         QTimer.singleShot(400, self.poll_devices)
         QTimer.singleShot(600, self._boot_server)
@@ -269,6 +339,11 @@ class MainWindow(QMainWindow):
             self.nav_buttons[key] = nb
             nl.addWidget(nb, 0, Qt.AlignHCenter)
         nl.addStretch(1)
+
+        self.pair_fab = PairFab()
+        self.pair_fab.clicked.connect(self.open_pairing)
+        nl.addWidget(self.pair_fab, 0, Qt.AlignHCenter)
+        nl.addSpacing(4)
 
         settings_btn = NavButton("prefs", "设置", "sliders")
         settings_btn.clicked.connect(lambda: self.set_page("prefs"))
@@ -450,7 +525,7 @@ class MainWindow(QMainWindow):
                 self.toast("请在手机上点“允许 USB 调试”", "warn")
             else:
                 self.toast("没有发现设备，请检查数据线或改用扫码连接", "warn")
-                self.set_page("pair")
+                self.open_pairing()
             return
         d = ready[0]
         self.connect_serial(d.serial, d.kind)
@@ -481,6 +556,9 @@ class MainWindow(QMainWindow):
         if getattr(self, "prefs_page", None) is not None and hasattr(self.prefs_page, "hd_panel"):
             self.prefs_page.hd_panel.apply_channel_limits("adb")
         self._start_notif_watch()
+        self.playback = AdbPlayback(self.adb, serial)
+        self._media_timer.start()
+        QTimer.singleShot(900, self._media_tick)
         self._connect_ts = time.time()
         self.set_page("cast")
         self.cast_page.set_connected(True, serial, "正在建立画面…", kind)
@@ -578,15 +656,9 @@ class MainWindow(QMainWindow):
     def _on_scrcpy_stopped(self, code: int) -> None:
         if self.engine != "adb":
             return
-        switching = bool(getattr(self, "_switching_wireless", False))
-        self._switching_wireless = False
         quick = time.time() - getattr(self, "_connect_ts", 0) < 6
         self.log(f"投屏进程结束（code={code}）")
         self._reset_connection()
-        if switching:
-            # tcpip 重启 adbd 必然把 USB 这一路顶掉，属于切换过程，不报错
-            self.log("USB 已断开，正在等 Wi-Fi 链路")
-            return
         if quick:
             self.toast("连接没有建立起来：请检查手机上的 USB 调试授权，或改用扫码连接", "err")
         elif code not in (0, 1):
@@ -610,6 +682,8 @@ class MainWindow(QMainWindow):
 
     def _reset_connection(self) -> None:
         self._stop_notif_watch()
+        self._media_timer.stop()
+        self.playback = None
         if self._cinema_mode:
             self.exit_cinema()
         self._screen_timer.stop()
@@ -645,6 +719,7 @@ class MainWindow(QMainWindow):
     # ========================================================== 手机通知
     def _start_notif_watch(self) -> None:
         self._notif_seen = {}
+        self._notif_dumped = False
         self._notif_busy = False
         self._notif_timer.start()
 
@@ -672,16 +747,130 @@ class MainWindow(QMainWindow):
         self._notif_busy = False
         if self.engine != "adb" or out is None:
             return
+        items = notify.parse(out or "")
         # 手机通知栏清空了就跟着清空，别留一堆过期消息在首页
-        self.cast_page.sync_notifications(notify.parse(out or ""))
+        self.cast_page.sync_notifications(items)
+        # 刚连上的第一批是"历史遗留"，只记账不弹窗，免得一插线就炸出五条
+        first = not self._notif_dumped
+        self._notif_dumped = True
+        fresh = [
+            it
+            for it in reversed(items)
+            if str(it.get("key") or "")
+            and self._notif_seen.get(str(it.get("key"))) != (str(it.get("title") or ""), str(it.get("text") or ""))
+        ]
+        # 一口气来太多就只弹最新的三条，其余收进首页，别糊满整个右下角
+        for idx, item in enumerate(fresh):
+            self._toast_notification(item, backfill=first, quiet=idx >= 3)
+        if not first and len(fresh) > 3 and CFG.notify_toast:
+            more = len(fresh) - 3
+            self._toast_device = self._phone_label()
+            if self._toast_ready:
+                wintoast.post(
+                    f"还有 {more} 条通知",
+                    "都收在首页「通知」卡里了",
+                    app="MirrorDeck",
+                    device=self._toast_device,
+                    key="summary",
+                )
+
+    # ------------------------------------------------------------ 系统通知
+    def _phone_label(self) -> str:
+        name = ""
+        try:
+            name = self.cast_page.dev_name.text().strip()
+        except Exception:
+            name = ""
+        return "" if name in ("", "未连接") else name
+
+    def _toast_notification(self, item: dict, backfill: bool = False, quiet: bool = False) -> None:
+        """把一条手机通知弹成 Windows 通知；同一条内容只弹一次。"""
+        key = str(item.get("key") or "")
+        title = str(item.get("title") or "").strip()
+        text = str(item.get("text") or "").strip()
+        if not key or (not title and not text):
+            return
+        sig = (title, text)
+        if self._notif_seen.get(key) == sig:
+            return
+        self._notif_seen[key] = sig
+        if len(self._notif_seen) > 400:
+            for old in list(self._notif_seen)[:150]:
+                self._notif_seen.pop(old, None)
+        if backfill or quiet or not CFG.notify_toast:
+            return
+        app = str(item.get("app") or "通知").strip()
+        self._toast_device = self._phone_label()
+        icon = appicons.cached(str(item.get("pkg") or ""))
+        icon_path = str(icon) if icon is not None else ""
+        ok = False
+        if self._toast_ready:
+            ok = wintoast.post(
+                title or app,
+                text,
+                app=app,
+                device=self._toast_device,
+                icon=icon_path,
+                key=key,
+            )
+            if not ok:
+                self._toast_ready = False
+        if not ok:
+            self._balloon(title or app, text or app)
+
+    def _balloon(self, title: str, body: str) -> None:
+        """WinRT 不可用时的兜底：走托盘气泡，Windows 一样收进通知中心。"""
+        if self._tray is None:
+            ico = project_root() / "app" / "assets" / "mti-cast.ico"
+            icon = QIcon(str(ico)) if ico.exists() else self.windowIcon()
+            self._tray = QSystemTrayIcon(icon, self)
+            self._tray.setToolTip("MirrorDeck")
+            self._tray.messageClicked.connect(self._on_toast_clicked)
+            self._tray.show()
+        self._tray.showMessage(title, body, QSystemTrayIcon.Information, 6000)
+
+    def _on_toast_clicked(self, _key: str = "") -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def test_toast(self) -> None:
+        """设置页的「发一条测试通知」。"""
+        ok = wintoast.test() if self._toast_ready else False
+        if not ok:
+            self._balloon("通知已接通", "手机来消息时会像这样弹在右下角")
+        self.toast("已发一条测试通知，看右下角", "ok")
+
 
     def dismiss_notification(self, key: str) -> None:
+        wintoast.remove(key, getattr(self, "_toast_device", ""))
         if self.engine == "companion" and self.server.is_connected():
             self.server.send_json({"t": "notif-dismiss", "key": key})
 
     def dismiss_all_notifications(self) -> None:
+        wintoast.clear()
         if self.engine == "companion" and self.server.is_connected():
             self.server.send_json({"t": "notif-dismiss-all"})
+
+    def request_notification_icons(self, pkgs: list[str]) -> None:
+        """USB 通道没有图标信息：让手机端把图标画成 PNG，再拉回来存到本地缓存。"""
+        pkgs = [p for p in dict.fromkeys(pkgs) if p]
+        if not pkgs:
+            return
+        if self.engine != "adb" or not self.serial:
+            self.cast_page.clear_icon_pending(pkgs)
+            return
+        serial = self.serial
+
+        def done(found: dict) -> None:
+            self.cast_page.set_icons(found)
+            self.cast_page.clear_icon_pending(pkgs)
+
+        self.bridge.call(
+            lambda: appicons.fetch(self.adb, serial, pkgs),
+            done,
+            lambda _m: self.cast_page.clear_icon_pending(pkgs),
+        )
 
     # ========================================================== 伴侣通道
     def _on_companion(self, info) -> None:
@@ -695,6 +884,9 @@ class MainWindow(QMainWindow):
         self._health_timer.start()
         self.engine = "companion"
         self._stop_notif_watch()
+        self._notif_seen = {}
+        self._media_timer.stop()
+        self.playback = None
         self.log(f"手机端 App 版本：{getattr(info, 'app_ver', '') or '未知（1.5.0 之前的包）'}")
         self.serial = f"companion:{info.address}"
         self.device = Device(serial=self.serial, model=info.model or info.name)
@@ -931,6 +1123,7 @@ class MainWindow(QMainWindow):
         kind = msg.get("t")
         if kind == "notif":
             self.cast_page.on_notification(msg)
+            self._toast_notification(msg)
             return
         if kind == "notif-removed":
             self.cast_page.remove_notification(str(msg.get("key") or ""))
@@ -939,6 +1132,7 @@ class MainWindow(QMainWindow):
             for item in msg.get("items") or []:
                 if isinstance(item, dict):
                     self.cast_page.on_notification(dict(item, t="notif"))
+                    self._toast_notification(dict(item, t="notif"), backfill=True)
             return
         if kind == "sms-new":
             if CFG.perm("sms"):
@@ -1275,21 +1469,134 @@ class MainWindow(QMainWindow):
     def cinema_seek(self, permille: int) -> None:
         self._media_cmd("seek", ratio=max(0, min(1000, int(permille))) / 1000.0)
 
-    def _media_cmd(self, act: str, **extra) -> None:
-        if self.engine != "companion":
-            self.toast("手机视频控制仅支持扫码（局域网）投屏", "warn")
+    def media_next(self) -> None:
+        self._media_cmd("next")
+
+    def media_prev(self) -> None:
+        self._media_cmd("prev")
+
+    def phone_volume_set(self, level: int) -> None:
+        """播放器里的音量条：ADB 直接改手机媒体音量，扫码走手机 App。"""
+        level = max(0, min(100, int(level)))
+        if self.engine == "companion":
+            payload = {"t": "media_cmd", "act": "volume", "level": level}
+            self.server.send_json(payload)
             return
-        payload = {"t": "media_cmd", "act": act}
-        payload.update(extra)
-        self.server.send_json(payload)
+        if self.engine != "adb" or not self.serial:
+            return
+        serial = self.serial
+        cmd = (
+            "am broadcast -a com.yingchuang.cast.MEDIA -n com.yingchuang.cast/.MediaCmdReceiver"
+            f" --es act volume --ei level {level}"
+        )
+        self.bridge.call(lambda: self.adb.shell(serial, cmd, timeout=8), lambda _o: None, lambda _m: None)
+
+    def toggle_phone_mute(self) -> None:
+        if self.engine == "companion":
+            self.server.send_json({"t": "media_cmd", "act": "mute_toggle"})
+            return
+        self.mute_phone()
+
+    def phone_volume(self, delta: int) -> None:
+        """ADB 通道下直接调手机媒体音量（电脑端的音量条这时是灰的）。"""
+        if self.engine != "adb" or not self.serial:
+            return
+        act = "volume_up" if delta > 0 else "volume_down"
+        serial = self.serial
+        cmd = (
+            f"am broadcast -a com.yingchuang.cast.MEDIA -n com.yingchuang.cast/.MediaCmdReceiver --es act {act}"
+        )
+        self.bridge.call(
+            lambda: self.adb.shell(serial, cmd, timeout=8),
+            lambda _o: None,
+            lambda _m: None,
+        )
+
+    def mute_phone(self) -> None:
+        if self.engine != "adb" or not self.serial:
+            return
+        serial = self.serial
+        cmd = (
+            "am broadcast -a com.yingchuang.cast.MEDIA -n com.yingchuang.cast/.MediaCmdReceiver --es act mute"
+        )
+        self.bridge.call(
+            lambda: self.adb.shell(serial, cmd, timeout=8),
+            lambda _o: self.toast("手机已静音", "ok"),
+            lambda _m: None,
+        )
+
+    def _media_cmd(self, act: str, **extra) -> None:
+        if not self.engine:
+            self.toast("先连接手机再控制播放", "warn")
+            return
+        if self.engine == "companion":
+            payload = {"t": "media_cmd", "act": act}
+            payload.update(extra)
+            self.server.send_json(payload)
+            return
+        pb = self.playback
+        if pb is None:
+            self.toast("先连接手机再控制播放", "warn")
+            return
+        sec = int(extra.get("sec") or 0)
+        ratio = float(extra.get("ratio") or 0.0)
+
+        def done(ok) -> None:
+            if not ok:
+                self.toast("这台手机没装 MirrorDeck App，跳转要装了才能用；播放/暂停不受影响", "warn")
+            elif act in ("skip", "seek"):
+                self._media_tick()
+
+        self.bridge.call(lambda: pb.command(act, sec=sec, ratio=ratio), done, lambda _m: done(False))
+
+    def _media_tick(self) -> None:
+        """ADB 通道：定时读一次 dumpsys，把播放状态喂给媒体卡。"""
+        pb = self.playback
+        if self.engine != "adb" or pb is None or self._media_busy:
+            return
+        self._media_busy = True
+
+        def done(res) -> None:
+            self._media_busy = False
+            if self.engine != "adb":
+                return
+            if res is None:
+                self.cast_page.update_media(False, 0, 0, False)
+                return
+            self.cast_page.update_media(
+                bool(res["playing"]),
+                int(res["pos"]),
+                int(res["dur"]),
+                True,
+                res.get("title") or "",
+                res.get("artist") or "",
+                res.get("app") or "",
+                int(res.get("volume", -1)),
+                bool(res.get("muted")),
+            )
+
+        def fail(_m: str) -> None:
+            self._media_busy = False
+
+        self.bridge.call(pb.snapshot, done, fail)
 
     def _on_media_state(self, msg: dict) -> None:
         playing = bool(msg.get("playing"))
         pos = int(msg.get("pos") or 0)
         dur = int(msg.get("dur") or 0)
         ok = bool(msg.get("ok", True))
-        available = ok and dur > 0
-        self.cast_page.update_media(playing, pos, dur, available)
+        available = ok
+        self.cast_page.update_media(
+            playing,
+            pos,
+            dur,
+            available,
+            str(msg.get("title") or ""),
+            str(msg.get("artist") or ""),
+            str(msg.get("app") or ""),
+            int(msg.get("volume", -1)),
+            bool(msg.get("muted")),
+        )
         if available and not self._media_ready:
             self._media_ready = True
             self.log(f"已接管手机视频控制（{dur // 1000}s）：空格暂停，←→ 快退快进")
@@ -1394,87 +1701,13 @@ class MainWindow(QMainWindow):
         self.cast_page.stop_record_ui()
         self.toast(f"录制已保存：{Path(path).name}", "ok")
 
-    # ------------------------------------------------------------ 无线
-    def enable_wireless_via_usb(self) -> None:
-        # tcpip 会让 adbd 重启，USB 那一路 scrcpy 必然断一次；
-        # 先记下"断的是哪台 USB 设备"，回调里据此自动接到同一台手机的 Wi-Fi 地址。
-        self._switch_after_wireless = (
-            self.serial if self.engine == "adb" and self.serial and ":" not in str(self.serial) else ""
-        )
-        self._switching_wireless = bool(self._switch_after_wireless)
-        self.toast("正在开启无线调试，若手机弹出授权请点「允许」…")
-        self.bridge.call(self._wireless_via_usb_work, self._on_wireless_ready, lambda m: self.toast(m, "err"))
-
-    def _wireless_via_usb_work(self):
-        devs = [d for d in self.adb.devices() if not d.is_wireless]
-        ready = [d for d in devs if d.state == "device"]
-        if not ready:
-            if any(d.state == "unauthorized" for d in devs):
-                return (False, "手机还没授权调试：请在手机上点「允许 USB 调试」再试", "")
-            return (False, "请先用数据线连接手机", "")
-        serial = ready[0].serial
-        ip = self.adb.wifi_ip(serial)
-        if not ip:
-            return (False, "读不到手机 IP，请确认手机已连 Wi-Fi", "")
-        ok, msg = self.adb.enable_tcpip(serial, 5555)
-        if not ok:
-            return (False, f"开启无线调试失败：{(msg or '').strip()[:80]}", "")
-        # adbd 会以 TCP 模式重启，手机会踢一次 USB 授权；等它回到 device 再往下走
-        deadline = time.time() + 22
-        while time.time() < deadline:
-            st = next((d.state for d in self.adb.devices() if d.serial == serial), "")
-            if st == "device":
-                break
-            time.sleep(1.0)
-        else:
-            return (False, "手机在等授权：请解锁屏幕点「允许 USB 调试」，然后重试", "")
-        # adbd 会以 TCP 模式重启，USB 侧要掉线一两秒，等它回来再连
-        time.sleep(1.5)
-        addr = f"{ip}:5555"
-        last = ""
-        for _ in range(8):
-            ok2, text = self.adb.connect(ip, 5555)
-            last = (text or "").strip()
-            if ok2 or "already connected" in last:
-                break
-            time.sleep(0.8)
-        # connect 说成功不一定真可用，回查设备列表直到 device
-        for _ in range(6):
-            hit = next((x for x in self.adb.devices() if x.serial == addr), None)
-            if hit is not None and hit.state == "device":
-                return (True, "已开启无线调试", ip)
-            if hit is not None and hit.state == "unauthorized":
-                return (False, "无线调试需要授权：请解锁手机，点「允许 USB 调试」", "")
-            time.sleep(0.8)
-        return (False, last or "无线连接没有建立，检查手机与电脑是否同一 Wi-Fi", "")
-
-    def _on_wireless_ready(self, result) -> None:
-        ok, msg, ip = result
-        if not ok:
-            self._switching_wireless = False
-            self._switch_after_wireless = ""
-            self.toast(msg, "err")
-            self.pair_page.append_log(f"无线未开启：{msg}")
-            return
-        addr = f"{ip}:5555"
-        CFG.touch_device(addr, ip, "wifi", "", ip)
-        self.prefs_page.refresh_history()
-        self.pair_page.append_log(f"无线调试已开启：{addr}")
-        # tcpip 会把 USB 那一路断掉，这里直接接到同一台手机的 Wi-Fi 地址
-        was_usb = bool(getattr(self, "_switch_after_wireless", ""))
-        self._switch_after_wireless = ""
-        if was_usb:
-            self.toast(f"无线已就绪 {addr}，正在切换…", "ok")
-            self.connect_serial(addr, "wifi")
-        else:
-            self.toast(f"无线已就绪 {addr}，可以拔线了", "ok")
 
     def connect_record(self, rec) -> None:
-        if rec.kind == "wifi" and rec.ip:
-            self.bridge.call(lambda: self.adb.connect(rec.ip, 5555), lambda _r: self.connect_serial(rec.serial, "wifi"))
-        elif rec.kind == "companion":
-            self.set_page("pair")
-            self.toast("请用手机扫码连接", "warn")
+        if rec.kind == "companion":
+            self.open_pairing()
+            self.toast("请用手机扫码，或在「附近的电脑」里点这台电脑", "warn")
+        elif rec.kind == "wifi":
+            self.toast("无线调试这种连接方式已经下线，请改用数据线或扫码连接", "warn")
         else:
             self.connect_serial(rec.serial, "usb")
 
@@ -1490,6 +1723,37 @@ class MainWindow(QMainWindow):
         self.toast("配对历史已清空")
 
     # ------------------------------------------------------------ 界面
+    def open_onboarding(self) -> None:
+        from .onboarding import OnboardingOverlay
+
+        ov = getattr(self, "_onboarding", None)
+        try:
+            if ov is not None and ov.isVisible():
+                ov.raise_()
+                return
+        except RuntimeError:
+            ov = None
+        self._onboarding = OnboardingOverlay(self)
+        self._onboarding.setGeometry(self.rect())
+        self._onboarding.show()
+        self._onboarding.raise_()
+
+    def open_pairing(self) -> None:
+        """参考项目那颗「+」的行为：在首页上压一层，弹配对卡。"""
+        from .pair_sheet import PairSheet
+
+        sheet = getattr(self, "_pair_sheet", None)
+        try:
+            if sheet is not None and sheet.isVisible():
+                sheet.raise_()
+                return
+        except RuntimeError:
+            sheet = None
+        self._pair_sheet = PairSheet(self, self)
+        self._pair_sheet.closed.connect(lambda: self.pair_fab.set_active(False))
+        self.pair_fab.set_active(True)
+        self._pair_sheet.open_sheet()
+
     def set_page(self, key: str) -> None:
         if key not in self.pages:
             return
@@ -1502,7 +1766,8 @@ class MainWindow(QMainWindow):
         self.page_title.setText(title)
         self.page_desc.setText(desc)
         for k, btn in self.nav_buttons.items():
-            btn.setChecked(k == key)
+            btn.setChecked(k == ("cast" if key == "pair" else key))
+        self.pair_fab.set_active(key == "pair")
         if key == "sms":
             self.sms_page.reload()
         elif key == "photos":

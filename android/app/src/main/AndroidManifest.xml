@@ -8,7 +8,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 通知卡要显示各个 App 的真实图标：Android 11+ 不加这条就看不到别人的包 -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 首次设置里可以把 App 加进「电池不优化」名单 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 投屏中的悬浮控件 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 相册选择、发送文件 -->
@@ -81,5 +85,23 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- 电脑端（USB 通道）要通知卡上的应用图标：收一条广播，把图标写进自己的外部目录 -->
+        <receiver
+            android:name=".IconReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.yingchuang.cast.ICONS" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ADB 通道的播放指令（±10 秒 / 拖进度条只能让 App 自己 seek） -->
+        <receiver
+            android:name=".MediaCmdReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.yingchuang.cast.MEDIA" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

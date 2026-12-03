@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from ...constants import PERMISSION_ITEMS, POSITIONS
 from ...core import tools
+from ...core import wintoast
 from ...core.recorder import draw_watermark
 from ...paths import VERSION, config_path
 from ...settings import CFG
@@ -178,6 +179,30 @@ class PrefsPage(QWidget):
         fl.addLayout(fbtn_row)
         lay.addWidget(fcard)
 
+        # --------------------------------------------------------- 系统通知
+        ncard, nl2, _ = card("Windows 通知", padding=(16, 14, 16, 14), spacing=10)
+        nrow = QHBoxLayout()
+        nrow.setSpacing(10)
+        nbox = QVBoxLayout()
+        nbox.setSpacing(2)
+        nbox.addWidget(body("手机来消息时，像别的桌面程序一样弹到右下角", 13))
+        nbox.addWidget(mute("点通知会把窗口叫回前台；关掉后只在首页通知卡里显示。", 12))
+        nrow.addLayout(nbox, 1)
+        self.notify_switch = ToggleSwitch(checked=CFG.notify_toast)
+        self.notify_switch.toggled.connect(self._notify_changed)
+        nrow.addWidget(self.notify_switch)
+        nl2.addLayout(nrow)
+        self.notify_hint = mute("", 11)
+        nl2.addWidget(self.notify_hint)
+        nbtn = QHBoxLayout()
+        ntest = QPushButton("发一条测试通知")
+        ntest.setCursor(Qt.PointingHandCursor)
+        ntest.clicked.connect(lambda: self.app.test_toast())
+        nbtn.addWidget(ntest)
+        nbtn.addStretch(1)
+        nl2.addLayout(nbtn)
+        lay.addWidget(ncard)
+
         # --------------------------------------------------------------- 水印
         wcard, wl, _ = card("投屏水印", padding=(16, 14, 16, 14), spacing=10)
         top = QHBoxLayout()
@@ -324,6 +349,11 @@ class PrefsPage(QWidget):
             )
         )
         al.addWidget(mute("本地运行，不上传任何画面、短信与相册内容。", 11))
+        opening = QPushButton("重新查看首次设置")
+        opening.setCursor(Qt.PointingHandCursor)
+        opening.setFixedHeight(28)
+        opening.clicked.connect(lambda: self.app.open_onboarding())
+        al.addWidget(opening, 0, Qt.AlignLeft)
         lay.addWidget(acard)
         lay.addStretch(1)
 
@@ -373,6 +403,31 @@ class PrefsPage(QWidget):
             if on else
             "已关闭自动弹窗，需要时可以在右上角「⋯」里手动打开"
         )
+
+    def _notify_changed(self, on: bool) -> None:
+        CFG.notify_toast = bool(on)
+        CFG.save()
+        self._refresh_notify_hint()
+        if on:
+            self.app.toast("已开启：手机来消息会弹到 Windows 通知中心", "ok")
+        else:
+            self.app.toast("已关闭，只在首页通知卡里显示")
+
+    def _refresh_notify_hint(self) -> None:
+        if not hasattr(self, "notify_hint"):
+            return
+        if not self.notify_switch.isChecked():
+            self.notify_hint.setText("")
+            return
+        if not wintoast.os_enabled():
+            text = "Windows 里这个程序的通知是关着的：设置 → 系统 → 通知 → MirrorDeck 打开"
+        elif wintoast.dnd_active():
+            text = "当前开着「勿扰 / 专注」，通知只会进通知中心，不弹横幅"
+        else:
+            text = ""
+        self.notify_hint.setText(text)
+        if text:
+            self.notify_hint.setStyleSheet(f"color: {WARN}; font-size: 11px;")
 
     def _wm_changed(self) -> None:
         text = self.wm_text.text().strip() or "MirrorDeck"
@@ -492,6 +547,10 @@ class PrefsPage(QWidget):
         self.float_switch.blockSignals(True)
         self.float_switch.setChecked(CFG.float_window)
         self.float_switch.blockSignals(False)
+        self.notify_switch.blockSignals(True)
+        self.notify_switch.setChecked(CFG.notify_toast)
+        self.notify_switch.blockSignals(False)
+        self._refresh_notify_hint()
         if hasattr(self, "hd_panel"):
             self.hd_panel.sync_from_cfg()
         self.refresh_history()

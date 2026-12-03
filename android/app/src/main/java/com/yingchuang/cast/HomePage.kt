@@ -78,7 +78,7 @@ class HomePage(act: MainActivity) : TabPage(act) {
 
         stateSub = Ui.caption(
             act,
-            "在电脑上打开「MirrorDeck」，点「无线配对」；手机扫二维码，或输屏幕上的 6 位数字",
+            "在电脑上打开「MirrorDeck」→「配对」；手机扫码，或从下面「附近的电脑」里点这台电脑",
             12.5f, Ui.TEXT3,
         ).apply { setPadding(0, Ui.dp(act, 8), 0, 0) }
         card.addView(stateSub)
@@ -102,8 +102,10 @@ class HomePage(act: MainActivity) : TabPage(act) {
             ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(act, 50)
         ).apply { topMargin = Ui.dp(act, 18) })
 
-        secondary = Ui.ghost(act, "输入配对码连接", 46).apply {
-            setOnClickListener { act.askPairCode() }
+        // 只在「暂停中」出现：一键接上，其他时候不占版面
+        secondary = Ui.ghost(act, "继续投屏", 46).apply {
+            visibility = View.GONE
+            setOnClickListener { CastService.instance?.setPaused(false) }
         }
         col.addView(secondary, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(act, 46)
@@ -168,7 +170,7 @@ class HomePage(act: MainActivity) : TabPage(act) {
         ).apply { rightMargin = Ui.dp(act, 12) })
         val usbCol = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
         usbTitle = Ui.text(act, "USB 有线连接", 14f, Ui.TEXT, true)
-        usbSub = Ui.caption(act, "插上数据线，电脑端点一次「用 USB 开启无线投屏」", 11.5f, Ui.TEXT3)
+        usbSub = Ui.caption(act, "插上数据线，电脑端会自动认出这台手机", 11.5f, Ui.TEXT3)
             .apply { setPadding(0, Ui.dp(act, 3), 0, 0) }
         usbCol.addView(usbTitle)
         usbCol.addView(usbSub)
@@ -331,7 +333,7 @@ class HomePage(act: MainActivity) : TabPage(act) {
                 statusChip.text = "未连接"
                 statusChip.setTextColor(Ui.TEXT3)
                 stateTitle.text = "还没连接电脑"
-                stateSub.text = "在电脑上打开「MirrorDeck」，点「无线配对」；手机扫二维码，或输屏幕上的 6 位数字"
+                stateSub.text = "在电脑上打开「MirrorDeck」→「配对」；手机扫码，或从下面「附近的电脑」里点这台电脑"
                 dot.background?.let {
                     (it as? android.graphics.drawable.GradientDrawable)?.setColor(0xFF4E5766.toInt())
                 }
@@ -354,16 +356,7 @@ class HomePage(act: MainActivity) : TabPage(act) {
         }
 
         primary.text = if (active) "重新扫码连接" else "扫码连接电脑"
-        secondary.text = if (paused) "继续投屏" else "输入配对码连接"
-        secondary.setOnClickListener {
-            if (CastState.active && CastState.paused) {
-                CastService.instance?.setPaused(false)
-            } else if (CastState.active) {
-                act.toast("正在投屏，先停止再换一台电脑")
-            } else {
-                act.askPairCode()
-            }
-        }
+        secondary.visibility = if (paused) View.VISIBLE else View.GONE
 
         val pauseLabel = quick.getOrNull(2)?.getChildAt(1) as? TextView
         pauseLabel?.text = if (paused) "继续投屏" else "暂停投屏"
@@ -474,7 +467,7 @@ class HomePage(act: MainActivity) : TabPage(act) {
                 beaconCache.addAll(result.beacons)
                 renderDevices()
                 if (result.beacons.isEmpty()) {
-                    deviceHint.text = "没搜到。电脑端「无线配对」页要开着；也可以先用下面的 USB 方式配一次。"
+                    deviceHint.text = "没搜到。电脑端要停在「配对」页，且手机与电脑连的是同一个 Wi-Fi。"
                 } else {
                     deviceHint.text = "同一个 Wi-Fi 下自动发现，点一台即可连接"
                 }
@@ -522,9 +515,9 @@ class HomePage(act: MainActivity) : TabPage(act) {
             addView(Ui.caption(act, if (plugged) "检测到 USB 已插上。" else "还没检测到数据线，先插上再操作。", 12.5f,
                 if (plugged) Ui.OK else Ui.WARN))
             for ((i, s) in listOf(
-                "手机用数据线连电脑，解锁后选择「传输文件」",
-                "电脑端「无线配对」页点「用 USB 开启无线投屏」",
-                "拔掉数据线，回到这里就能在「附近的电脑」里看到它",
+                "手机用数据线连上电脑，解锁后选「传输文件」",
+                "手机上弹出「允许 USB 调试」时点允许",
+                "电脑端首页点「连接设备」，画面就会出来；投屏期间别拔线",
             ).withIndex()) {
                 addView(Ui.caption(act, "${i + 1}. $s", 12.5f, Ui.TEXT2).apply {
                     setPadding(0, Ui.dp(act, 8), 0, 0)
@@ -533,12 +526,11 @@ class HomePage(act: MainActivity) : TabPage(act) {
         }
         act.sheet(
             title = "USB 有线连接",
-            message = "USB 这条路的配对动作在电脑端完成，手机端不用做设置。",
+            message = "画面直接走数据线，手机端只需允许一次 USB 调试。",
             content = body,
-            confirmText = "刷新附近电脑",
+            confirmText = "知道了",
         ) { d ->
             d.dismiss()
-            scanNow(true)
         }
     }
 

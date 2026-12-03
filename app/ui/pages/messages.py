@@ -310,7 +310,7 @@ class SmsPage(QWidget):
             "chat",
             "还没有连接设备",
             "连上手机后短信会同步到这里，验证码可以一键复制。",
-            [("USB 连接", self.app.connect_usb), ("扫码配对", lambda: self.app.set_page("pair"))],
+            [("USB 连接", self.app.connect_usb), ("扫码配对", self.app.open_pairing)],
             idle_host,
             68,
         )

@@ -1,11 +1,12 @@
 """投屏主页面：画布 + 控制条 + 右侧检查器。"""
 from __future__ import annotations
 
+import base64
 import os
 import time
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -22,9 +23,11 @@ from PySide6.QtWidgets import (
 )
 
 from ...constants import hd_summary, label_of, CODECS
+from ...core import appicons
 from ...settings import CFG
 from .. import icons
 from ..cinema import CinemaOverlay
+from ..player_card import NowPlayingCard
 from ..theme import ACCENT, ACCENT_HOVER, BORDER, BORDER2, ERR, OK, TEXT, TEXT2, TEXT3, mono_font
 from ..video_canvas import VideoCanvas
 from ..widgets import Chip, EmptyState, HLine, IconButton, StatCell, StatusDot, ToggleSwitch
@@ -210,11 +213,14 @@ class _ControlTile(QFrame):
 
 
 class _PhoneArt(QWidget):
-    """首页左上角那台手机：机身 + 电量环。"""
+    """首页左上角那台手机：参考项目 PhoneFront 1:1（机身/挖孔/状态栏/电量环/手势条）。"""
+
+    SLOT_H = 148
+    BEZEL = 3.4
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(92, 148)
+        self.setFixedSize(round(self.SLOT_H * 0.47), self.SLOT_H)
         self._battery = None
         self._online = False
 
@@ -223,61 +229,102 @@ class _PhoneArt(QWidget):
         self._battery = battery
         self.update()
 
+    def _pct(self) -> int | None:
+        if not self._battery:
+            return None
+        try:
+            return max(0, min(100, int(str(self._battery).replace("%", "").strip() or 0)))
+        except ValueError:
+            return None
+
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        w, h = self.width(), self.height()
+        if not self._online:
+            p.setOpacity(0.56)
 
-        body = QRectF(9, 3, w - 18, h - 6)
-        p.setPen(QPen(QColor("#2D3743"), 1.6))
-        p.setBrush(QColor("#0C1016"))
-        p.drawRoundedRect(body, 15, 15)
+        w, h = float(self.width()), float(self.height())
+        bez = self.BEZEL
+        inner_w, inner_h = w - bez * 2, h - bez * 2
+        r = max(3.0, w * 0.14)
+        ink = QColor("#FFFFFF")
+        seed = QColor(ACCENT)
 
-        screen = body.adjusted(4.5, 5, -4.5, -5)
+        # 连接时手机背后的一圈暖光
+        if self._online:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(seed.red(), seed.green(), seed.blue(), 60))
+            p.drawRoundedRect(QRectF(-9, -9, w + 18, h + 18), r + 9, r + 9)
+
+        # 1) 机身外框
+        p.setPen(QPen(QColor(255, 255, 255, 41), 1.5))
+        p.setBrush(seed.darker(320))
+        p.drawRoundedRect(QRectF(0.75, 0.75, w - 1.5, h - 1.5), r, r)
+
+        # 2) 屏幕（上浅下深的同色渐变）
+        top = seed.darker(185)
+        bottom = seed.darker(255)
+        grad = QLinearGradient(bez, bez, w - bez, h - bez)
+        grad.setColorAt(0.0, top)
+        grad.setColorAt(1.0, bottom)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#141A22"))
-        p.drawRoundedRect(screen, 11, 11)
+        p.setBrush(grad)
+        p.drawRoundedRect(QRectF(bez, bez, inner_w, inner_h), max(2.0, r - bez), max(2.0, r - bez))
 
-        p.setBrush(QColor("#2B3542"))
-        p.drawRoundedRect(QRectF(w / 2 - 8, 8.5, 16, 3), 1.5, 1.5)
+        # 3) 挖孔前摄
+        p.setBrush(QColor(0, 0, 0, 184))
+        p.setPen(QPen(QColor(255, 255, 255, 41), 0.5))
+        p.drawEllipse(QRectF(w / 2 - 2.5, bez + 4, 5, 5))
 
-        center = QPointF(screen.center().x(), screen.center().y() + 2)
-        radius = 24.0
-        ring = QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2)
+        # 4) 屏内迷你状态栏（信号 + 5G + Wi-Fi）
+        if self._online:
+            sb_x, sb_y, sb_h = bez + 5, bez + 1.5, 9.0
+            bar_h = 2.3
+            x = sb_x
+            for i in range(4):
+                bh = bar_h + i * 1.4
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(ink.red(), ink.green(), ink.blue(), 255 if i < 4 else 71))
+                p.drawRoundedRect(QRectF(x, sb_y + sb_h - bh, 1.5, bh), 0.75, 0.75)
+                x += 2.6
+            f = QFont("Microsoft YaHei UI")
+            f.setPixelSize(6)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor(255, 255, 255, 230))
+            p.drawText(QRectF(x + 1, sb_y - 1, 14, sb_h + 2), Qt.AlignLeft | Qt.AlignVCenter, "5G")
+            wifi = icons.pixmap("wifi", 9, "#FFFFFF")
+            p.drawPixmap(int(w - bez - 5 - 9), int(sb_y + (sb_h - 9) / 2), wifi)
 
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor("#232C38"), 4.2))
-        p.drawEllipse(ring)
+        # 5) 屏幕中央的电量环
+        pct = self._pct() if self._online else None
+        if pct is not None:
+            cx, cy = w / 2, h / 2 + 2
+            well = QRectF(cx - 21, cy - 21, 42, 42)
+            p.setPen(QPen(QColor(255, 255, 255, 41), 0.75))
+            p.setBrush(QColor(0, 0, 0, 71))
+            p.drawEllipse(well)
 
-        if self._online and self._battery:
-            try:
-                pct = max(0, min(100, int(str(self._battery).replace("%", "").strip() or 0)))
-            except ValueError:
-                pct = 0
-            color = OK if pct > 20 else ERR
-            p.setPen(QPen(QColor(color), 4.2))
+            ring = QRectF(cx - 19.5, cy - 19.5, 39, 39)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(255, 255, 255, 51), 3.2, Qt.SolidLine, Qt.RoundCap))
+            p.drawEllipse(ring)
+            color = ERR if pct <= 20 else "#FFFFFF"
+            p.setPen(QPen(QColor(color), 3.2, Qt.SolidLine, Qt.RoundCap))
             p.drawArc(ring, 90 * 16, -int(360 * 16 * pct / 100))
 
             f = QFont("Microsoft YaHei UI")
-            f.setPixelSize(13)
-            f.setWeight(QFont.DemiBold)
+            f.setPixelSize(11)
+            f.setBold(True)
             p.setFont(f)
-            p.setPen(QPen(QColor(TEXT)))
-            p.drawText(QRectF(ring.left(), ring.top() - 6, ring.width(), ring.height()),
-                       Qt.AlignCenter, f"{pct}%")
-        else:
-            f = QFont("Microsoft YaHei UI")
-            f.setPixelSize(13)
-            p.setFont(f)
-            p.setPen(QPen(QColor(TEXT3)))
-            p.drawText(QRectF(ring.left(), ring.top(), ring.width(), ring.height()), Qt.AlignCenter, "—")
+            p.setPen(QColor("#FFFFFF"))
+            p.drawText(QRectF(cx - 21, cy - 21, 42, 42), Qt.AlignCenter, f"{pct}%")
 
-        f2 = QFont("Microsoft YaHei UI")
-        f2.setPixelSize(9)
-        p.setFont(f2)
-        p.setPen(QPen(QColor("#4A5666")))
-        p.drawText(QRectF(screen.left(), ring.bottom() + 4, screen.width(), 14),
-                   Qt.AlignCenter, "已连接" if self._online else "未连接")
+        # 6) 底部手势条
+        pw = round(inner_w * 0.36)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 97))
+        p.drawRoundedRect(QRectF((w - pw) / 2, h - bez - 4 - 2.5, pw, 2.5), 1.25, 1.25)
 
 
 _NOTIF_COLORS = ("#3B6EF6", "#E0574A", "#2F9E6B", "#C77B2C", "#7D5BE0", "#1E93A8", "#C2547E")
@@ -294,9 +341,10 @@ def _app_color(pkg: str) -> str:
 class _NotifRow(QFrame):
     """一条通知：左边应用色块，右边应用·时间、标题、正文，悬停出现清除。"""
 
-    def __init__(self, item: dict, on_dismiss, parent=None):
+    def __init__(self, item: dict, on_dismiss, icon: QPixmap | None = None, parent=None):
         super().__init__(parent)
         self.key = str(item.get("key") or "")
+        self.pkg = str(item.get("pkg") or "")
         self.setObjectName("NotifRow")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -309,14 +357,11 @@ class _NotifRow(QFrame):
         row.setSpacing(10)
 
         app = str(item.get("app") or "通知")
-        badge = QLabel(app[:1])
-        badge.setFixedSize(26, 26)
-        badge.setAlignment(Qt.AlignCenter)
-        badge.setStyleSheet(
-            f"background: {_app_color(str(item.get('pkg') or app))}; border-radius: 8px;"
-            " color: #FFFFFF; font-size: 12px; font-weight: 700;"
-        )
-        row.addWidget(badge, 0, Qt.AlignTop)
+        self.badge = QLabel()
+        self.badge.setFixedSize(26, 26)
+        self.badge.setAlignment(Qt.AlignCenter)
+        row.addWidget(self.badge, 0, Qt.AlignTop)
+        self._set_badge(icon, app)
 
         col = QVBoxLayout()
         col.setSpacing(2)
@@ -353,6 +398,21 @@ class _NotifRow(QFrame):
         self.btn_close.hide()
         row.addWidget(self.btn_close, 0, Qt.AlignTop)
 
+    def _set_badge(self, icon: QPixmap | None, app: str) -> None:
+        """有真图标就画图标，没有就退回应用色块 + 首字。"""
+        if icon is not None and not icon.isNull():
+            self.badge.setPixmap(icon)
+            self.badge.setStyleSheet("background: transparent; border-radius: 7px;")
+            return
+        self.badge.setText(app[:1])
+        self.badge.setStyleSheet(
+            f"background: {_app_color(self.pkg or app)}; border-radius: 8px;"
+            " color: #FFFFFF; font-size: 12px; font-weight: 700;"
+        )
+
+    def set_icon(self, icon: QPixmap | None, app: str) -> None:
+        self._set_badge(icon, app)
+
     def enterEvent(self, e) -> None:  # noqa: N802
         self.btn_close.show()
         super().enterEvent(e)
@@ -360,6 +420,21 @@ class _NotifRow(QFrame):
     def leaveEvent(self, e) -> None:  # noqa: N802
         self.btn_close.hide()
         super().leaveEvent(e)
+
+
+def _round_icon(pm: QPixmap, size: int = 26) -> QPixmap:
+    """把方图标裁成和色块一致的圆角小方块。"""
+    out = QPixmap(size, size)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, size, size), 7, 7)
+    p.setClipPath(path)
+    scaled = pm.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+    p.drawPixmap(0, 0, scaled)
+    p.end()
+    return out
 
 
 def _clock(ts) -> str:
@@ -536,7 +611,7 @@ class CastPage(QWidget):
             "cast",
             "还没有连接设备",
             "用数据线连接手机并允许 USB 调试，或用手机扫描电脑上的二维码走局域网投屏。",
-            [("USB 连接", self.app.connect_usb), ("扫码配对", lambda: self.app.set_page("pair"))],
+            [("USB 连接", self.app.connect_usb), ("扫码配对", self.app.open_pairing)],
             self.canvas,
             68,
         )
@@ -737,6 +812,7 @@ class CastPage(QWidget):
     def _build_hero(self) -> QFrame:
         """顶部大卡：手机、身份、画质/电量、右侧媒体控制。"""
         card = QFrame()
+        self.hero_card = card
         card.setObjectName("HeroCard")
         card.setMinimumHeight(176)
         card.setMaximumHeight(196)
@@ -778,16 +854,6 @@ class CastPage(QWidget):
         chips.addWidget(self.batt_chip)
         chips.addStretch(1)
 
-        self.btn_wifi = QPushButton("转无线")
-        self.btn_wifi.setObjectName("Ghost")
-        self.btn_wifi.setCursor(Qt.PointingHandCursor)
-        self.btn_wifi.setFixedHeight(22)
-        self.btn_wifi.setStyleSheet("font-size: 11px; padding: 0 10px;")
-        self.btn_wifi.setToolTip("用数据线把无线调试打开，成功后自动切到 Wi-Fi 投屏，之后可以拔线")
-        self.btn_wifi.clicked.connect(self.app.enable_wireless_via_usb)
-        self.btn_wifi.hide()
-        chips.addWidget(self.btn_wifi)
-
         self.btn_link = QPushButton("连接")
         self.btn_link.setObjectName("Primary")
         self.btn_link.setCursor(Qt.PointingHandCursor)
@@ -821,90 +887,29 @@ class CastPage(QWidget):
         return card
 
     def _build_media_box(self, parent=None) -> QFrame:
-        box = QFrame(parent)
-        box.setObjectName("MediaBox")
-        box.setFixedWidth(320)
-        box.setStyleSheet(
-            "QFrame#MediaBox { background: rgba(255,255,255,0.035);"
-            " border: 1px solid #242D38; border-radius: 12px; }"
-        )
-        lay = QVBoxLayout(box)
-        lay.setContentsMargins(14, 12, 14, 12)
-        lay.setSpacing(8)
+        # 参考项目的 NowPlaying 1:1 搬过来（app/ui/player_card.py）
+        self.player = NowPlayingCard(self.app, parent)
+        self.player.expandedChanged.connect(self._on_player_expanded)
+        return self.player
 
-        head = QHBoxLayout()
-        head.setSpacing(6)
-        ic = QLabel()
-        ic.setPixmap(icons.pixmap("volume", 12, TEXT3))
-        head.addWidget(ic)
-        t = QLabel("手机媒体")
-        t.setStyleSheet(f"color: {TEXT3}; font-size: 11px; letter-spacing: .4px;")
-        head.addWidget(t)
-        head.addStretch(1)
-        self.media_state = _mute("未连接", 10)
-        head.addWidget(self.media_state)
-        lay.addLayout(head)
-
-        body = QHBoxLayout()
-        body.setSpacing(10)
-        cover = QLabel()
-        cover.setFixedSize(42, 42)
-        cover.setAlignment(Qt.AlignCenter)
-        cover.setPixmap(icons.pixmap("play", 16, "#5A6576"))
-        cover.setStyleSheet("background: #1B212A; border: 1px solid #262E3A; border-radius: 10px;")
-        body.addWidget(cover)
-
-        info = QVBoxLayout()
-        info.setSpacing(2)
-        self.media_title = QLabel("未在播放")
-        self.media_title.setStyleSheet(f"color: {TEXT}; font-size: 13px; font-weight: 600;")
-        info.addWidget(self.media_title)
-        self.media_sub = _mute("连接后在电脑上控制手机播放", 11)
-        info.addWidget(self.media_sub)
-        body.addLayout(info, 1)
-
-        for name, tip, cb in (
-            ("rewind", "快退 10 秒", lambda: self.app.cinema_skip(-10)),
-            ("pause", "播放 / 暂停", self.app.cinema_play_pause),
-            ("forward", "快进 10 秒", lambda: self.app.cinema_skip(10)),
-        ):
-            btn = IconButton(name, tip, size=26, icon_size=14)
-            if cb is not None:
-                btn.clicked.connect(cb)
-            body.addWidget(btn)
-        lay.addLayout(body)
-
-        self.media_bar = QProgressBar()
-        self.media_bar.setRange(0, 1000)
-        self.media_bar.setValue(0)
-        self.media_bar.setTextVisible(False)
-        self.media_bar.setFixedHeight(4)
-        self.media_bar.setStyleSheet(
-            "QProgressBar { background: #1E252E; border: none; border-radius: 2px; }"
-            f"QProgressBar::chunk {{ background: {ACCENT}; border-radius: 2px; }}"
-        )
-        lay.addWidget(self.media_bar)
-
-        times = QHBoxLayout()
-        times.setSpacing(0)
-        self.media_pos = _mono("0:00", 10, TEXT3)
-        self.media_dur = _mono("-0:00", 10, TEXT3)
-        times.addWidget(self.media_pos)
-        times.addStretch(1)
-        times.addWidget(self.media_dur)
-        lay.addLayout(times)
-        self._media_total = 0
-        return box
+    def _on_player_expanded(self, on: bool) -> None:
+        """播放器展开时把顶卡放高一点，不然展开的音量条会被裁掉。"""
+        card = getattr(self, "hero_card", None)
+        if card is None:
+            return
+        extra = 124 if on else 0
+        card.setMaximumHeight(196 + extra)
+        card.setMinimumHeight(176 + extra)
 
     def _build_quick_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(14)
         self.qt_cast = _Tile("cast", "投屏画面", "打开手机画面窗口")
-        self.qt_pair = _Tile("qr", "无线配对", "手机扫码连局域网")
+        self.qt_pair = _Tile("qr", "无线配对", "扫码或从「附近的电脑」连接")
         self.qt_files = _Tile("transfer", "文件传输", "电脑与手机互传")
         self.qt_sms = _Tile("chat", "短信", "在电脑上查看回复")
         self.qt_cast.clicked.connect(self._on_quick_cast)
-        self.qt_pair.clicked.connect(lambda: self.app.set_page("pair"))
+        self.qt_pair.clicked.connect(self.app.open_pairing)
         self.qt_files.clicked.connect(lambda: self.app.set_page("transfer"))
         self.qt_sms.clicked.connect(lambda: self.app.set_page("sms"))
         for t in (self.qt_cast, self.qt_pair, self.qt_files, self.qt_sms):
@@ -982,6 +987,9 @@ class CastPage(QWidget):
         # 本地点过 ✕ 的那几条：USB 通道没法真的清掉手机通知，
         # 不然 4 秒后它又会长回来
         self._notif_hidden: set[str] = set()
+        # 应用图标：伴侣通道随消息带过来，USB 通道另外让手机生成再拉回来
+        self._icons: dict[str, QPixmap] = {}
+        self._icon_pending: set[str] = set()
         return card
 
     # ------------------------------------------------------------ 通知数据
@@ -1001,6 +1009,7 @@ class CastPage(QWidget):
             "text": str(msg.get("text") or ""),
             "ts": msg.get("ts") or msg.get("time") or 0,
         }
+        self._take_icon(item["pkg"], msg.get("icon"))
         self._notif_hidden.discard(key)
         self._notifs = [n for n in self._notifs if n["key"] != key]
         self._notifs.insert(0, item)
@@ -1029,6 +1038,80 @@ class CastPage(QWidget):
             self._notif_sig = []
             self._render_notifs()
 
+    # ------------------------------------------------------------ 应用图标
+    def _take_icon(self, pkg: str, raw) -> None:
+        """伴侣通道把图标 base64 一起推过来了。"""
+        if not pkg or pkg in self._icons or not raw:
+            return
+        try:
+            data = base64.b64decode(str(raw), validate=False)
+        except Exception:
+            return
+        pm = QPixmap()
+        if not data or not pm.loadFromData(data, "PNG"):
+            return
+        self._icons[pkg] = _round_icon(pm)
+        # 顺手存一份，Windows 通知要按文件路径引用应用图标
+        if "/" not in pkg and ".." not in pkg:
+            try:
+                cached = appicons.cache_dir() / f"{pkg}.png"
+                if not cached.exists():
+                    cached.write_bytes(data)
+            except OSError:
+                pass
+
+    def _icon_for(self, pkg: str) -> QPixmap | None:
+        pm = self._icons.get(pkg)
+        if pm is not None:
+            return pm
+        path = appicons.cached(pkg)
+        if path is None:
+            return None
+        pm = QPixmap(str(path))
+        if pm.isNull():
+            return None
+        pm = _round_icon(pm)
+        self._icons[pkg] = pm
+        return pm
+
+    def set_icons(self, mapping: dict) -> None:
+        """USB 通道：手机把图标写成文件后由主窗口拉回来。"""
+        changed = False
+        for pkg, path in (mapping or {}).items():
+            self._icon_pending.discard(pkg)
+            if pkg in self._icons:
+                continue
+            pm = QPixmap(str(path))
+            if pm.isNull():
+                continue
+            self._icons[pkg] = _round_icon(pm)
+            changed = True
+        if changed:
+            for row in self._notif_rows:
+                if isinstance(row, _NotifRow):
+                    icon = self._icons.get(row.pkg)
+                    if icon is not None and row.badge.pixmap().isNull():
+                        row.set_icon(icon, "")
+            if not any(isinstance(r, _NotifRow) for r in self._notif_rows):
+                self._render_notifs()
+
+    def _ensure_icons(self, pkgs) -> None:
+        if getattr(self.app, "engine", "") != "adb":
+            return  # 伴侣通道的图标是随消息来的，不用问
+        missing = [p for p in dict.fromkeys(pkgs) if p and p not in self._icons
+                   and p not in self._icon_pending]
+        if not missing:
+            return
+        hook = getattr(self.app, "request_notification_icons", None)
+        if hook is None:
+            return
+        self._icon_pending.update(missing)
+        hook(missing)
+
+    def clear_icon_pending(self, pkgs) -> None:
+        for pkg in pkgs or []:
+            self._icon_pending.discard(pkg)
+
     def _render_notifs(self) -> None:
         for row in self._notif_rows:
             row.setParent(None)
@@ -1041,7 +1124,8 @@ class CastPage(QWidget):
                 sep.setStyleSheet("background: #1E252E; border: none;")
                 self.notif_col.addWidget(sep)
                 self._notif_rows.append(sep)
-            row = _NotifRow(item, self._dismiss_notif)
+            icon = self._icon_for(str(item.get("pkg") or ""))
+            row = _NotifRow(item, self._dismiss_notif, icon)
             self.notif_col.addWidget(row)
             self._notif_rows.append(row)
         n = len(self._notifs)
@@ -1049,6 +1133,8 @@ class CastPage(QWidget):
         self.notif_empty.setVisible(n == 0)
         self.notif_host.setVisible(n > 0)
         self.btn_clear_notifs.setVisible(n > 0)
+        if self._notifs:
+            self._ensure_icons([str(it.get("pkg") or "") for it in self._notifs])
 
     def _dismiss_notif(self, key: str) -> None:
         self._notif_hidden.add(key)
@@ -1090,7 +1176,7 @@ class CastPage(QWidget):
         self.ctrl_link = _ControlTile("power", "断开", active_color=ERR)
         self.ctrl_vol_down.clicked.connect(lambda: self._bump_volume(-5))
         self.ctrl_vol_up.clicked.connect(lambda: self._bump_volume(5))
-        self.ctrl_mute.clicked.connect(lambda: self.app.set_volume(0))
+        self.ctrl_mute.clicked.connect(self._mute_phone)
         self.ctrl_full.clicked.connect(self.app.toggle_cinema_mode)
         self.ctrl_link.clicked.connect(self.app.disconnect_device)
         for t in (self.ctrl_vol_down, self.ctrl_vol_up, self.ctrl_mute, self.ctrl_full, self.ctrl_link):
@@ -1130,7 +1216,17 @@ class CastPage(QWidget):
         return card
 
     def _bump_volume(self, delta: int) -> None:
+        # 数据线/无线 ADB 通道放的是手机自己的声音，调电脑那边没用，直接按手机音量键
+        if getattr(self.app, "engine", "") == "adb":
+            self.app.phone_volume(delta)
+            return
         self.app.set_volume(max(0, min(100, int(CFG.audio_volume) + delta)))
+
+    def _mute_phone(self) -> None:
+        if getattr(self.app, "engine", "") == "adb":
+            self.app.mute_phone()
+            return
+        self.app.set_volume(0)
 
     def _build_timeline_card(self) -> QFrame:
         card = _DashCard(pad=(16, 14, 16, 14), spacing=8)
@@ -1331,35 +1427,25 @@ class CastPage(QWidget):
             self.canvas.unsetCursor()
             self.poke_overlay()
 
-    def update_media(self, playing: bool, position: int, duration: int, available: bool) -> None:
+    def update_media(
+        self,
+        playing: bool,
+        position: int,
+        duration: int,
+        available: bool,
+        title: str = "",
+        artist: str = "",
+        app_name: str = "",
+        volume: int = -1,
+        muted: bool = False,
+    ) -> None:
         self.overlay.set_media(playing, position, duration, available)
-        bar = getattr(self, "media_bar", None)
-        if bar is None:
+        card = getattr(self, "player", None)
+        if card is None:
             return
-        if not available:
-            self.media_state.setText("未连接")
-            self.media_title.setText("未在播放")
-            self.media_sub.setText("连接后在电脑上控制手机播放")
-            bar.setValue(0)
-            self.media_pos.setText("0:00")
-            self.media_dur.setText("-0:00")
-            return
-
-        def fmt(sec: int) -> str:
-            sec = max(0, int(sec))
-            return f"{sec // 60}:{sec % 60:02d}"
-
-        self.media_state.setText("播放中" if playing else "已暂停")
-        self.media_title.setText("手机正在播放")
-        self.media_sub.setText("空格暂停 · ← → 快进快退")
-        if duration:
-            bar.setValue(int(max(0, min(duration, position)) * 1000 / duration))
-            self.media_pos.setText(fmt(position))
-            self.media_dur.setText("-" + fmt(duration - position))
-        else:
-            bar.setValue(0)
-            self.media_pos.setText("0:00")
-            self.media_dur.setText("-0:00")
+        card.update_media(
+            playing, position, duration, available, title, artist, app_name, volume, muted
+        )
 
     def append_log(self, line: str) -> None:
         self.log_view.appendPlainText(line[-160:])
@@ -1464,8 +1550,6 @@ class CastPage(QWidget):
             except (RuntimeError, TypeError):
                 pass
             self.btn_link.clicked.connect(self.app.disconnect_device)
-            # 只有数据线连着的时候才有"转无线"这回事
-            self.btn_wifi.setVisible(kind == "usb")
             self.idle.hide()
             # 连接成功：主页面只留状态面板
             self.stage_panel.set_device(name, sub, kind)
@@ -1494,7 +1578,6 @@ class CastPage(QWidget):
             self.btn_link.clicked.connect(self.app.connect_usb)
             # 未连接时顶栏与画布中央都已有“连接”入口，这里不再重复
             self.btn_link.hide()
-            self.btn_wifi.hide()
             self.canvas.set_idle()
             self._show_idle(True)
             self.overlay.hide()

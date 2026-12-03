@@ -67,6 +67,10 @@ class MinePage(act: MainActivity) : TabPage(act) {
         val help = Ui.card(act, 16, 2)
         help.addView(linkRow("help", "新手引导", "第一次用，看这四步") { showGuide() })
         help.addView(Ui.divider(act))
+        help.addView(linkRow("info", "首次设置", "重新走一遍权限、配对和权限级别") {
+            act.showOnboarding()
+        })
+        help.addView(Ui.divider(act))
         help.addView(linkRow("info", "问题反馈", "把版本和机型一起带上，好定位") { feedback() })
         help.addView(Ui.divider(act))
         help.addView(linkRow("monitor", "电脑端下载与说明", "电脑上装同一个版本的「MirrorDeck」") {
@@ -345,12 +349,12 @@ class MinePage(act: MainActivity) : TabPage(act) {
     }
 
     // ------------------------------------------------------------------ 引导 / 反馈
-    private fun showGuide() {
+    fun showGuide() {
         val body = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             for ((i, pair) in listOf(
-                "电脑上打开「MirrorDeck」→「无线配对」，屏幕会出现二维码和 6 位数字",
-                "手机点「扫码连接电脑」，或「输入配对码连接」敲那 6 位",
+                "电脑上打开「MirrorDeck」→「配对」，屏幕会出现二维码",
+                "手机点「扫码连接电脑」，或在「附近的电脑」里点这台电脑",
                 "系统问录屏权限时点「立即开始」，电脑上就出现手机画面",
                 "拉下通知栏或点悬浮控件，可以暂停、截图、横竖屏、结束投屏",
             ).withIndex()) {

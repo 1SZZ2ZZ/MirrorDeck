@@ -34,6 +34,18 @@ def _install_crash_log() -> None:
 
 
 def main() -> int:
+    # 打包后没法开控制台，留一个自检入口：MirrorDeck.exe --toast-test
+    if "--toast-test" in sys.argv:
+        from .core import logbook, wintoast
+        from .paths import project_root
+
+        win_icon = project_root() / "app" / "assets" / "mti-cast.ico"
+        started = wintoast.init(str(win_icon))
+        posted = wintoast.test() if started else False
+        logbook.write(
+            "toast", f"自检 init={started} post={posted} err={wintoast.failure()!r} icon={win_icon.exists()}"
+        )
+        return 0 if posted else 2
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
@@ -55,6 +67,11 @@ def main() -> int:
     win = MainWindow()
     win.setWindowIcon(app_icon())
     win.show()
+
+    from .settings import CFG
+
+    if not CFG.onboarded:
+        win.open_onboarding()
     return app.exec()
 
 

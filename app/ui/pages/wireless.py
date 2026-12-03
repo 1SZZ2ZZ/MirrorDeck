@@ -1,14 +1,17 @@
-"""无线配对页：二维码、配对码、备选方案与连接日志。"""
+"""配对页：按参考项目 PairingPanel 的结构 1:1 排。
+
+一块居中的面板：大标题、216 的二维码、码下三步、刷新倒计时、两颗按钮；
+「改用附近的电脑」把面板换成发现视图；连接中显示转圈 + 正在连接谁。
+日志仍然留在面板下面，那是我们自己的东西。
+"""
 from __future__ import annotations
 
 import os
 import time
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox,
-    QFileDialog,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
@@ -19,35 +22,59 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...core.pairing import lan_ip
 from ...core import logbook
+from ...core.pairing import lan_ip
+from ...paths import project_root
 from ...settings import CFG
 from .. import icons
 from ..qr import qr_pixmap
-from ..theme import ACCENT, BORDER, OK, TEXT, TEXT2, TEXT3, WARN, mono_font
-from ..widgets import Chip, HLine, IconButton, StatusDot
-from .common import body, card, h3, icon_label, mono, mute
+from ..theme import ACCENT, BORDER, TEXT, TEXT2, TEXT3, WARN, mono_font
+from .common import card, mono
 
 
-class StepItem(QWidget):
-    def __init__(self, index: int, title: str, desc: str, parent=None):
+class _Spinner(QWidget):
+    """参考项目里那颗转圈：一段 100° 的弧，转一圈一秒多点。"""
+
+    def __init__(self, size: int = 18, parent=None):
         super().__init__(parent)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(12)
-        num = QLabel(str(index))
-        num.setFixedSize(22, 22)
-        num.setAlignment(Qt.AlignCenter)
-        num.setStyleSheet(
-            f"background: #222A34; color: {ACCENT}; border-radius: 11px;"
-            " font-size: 11px; font-weight: 600;"
-        )
-        lay.addWidget(num, 0, Qt.AlignTop)
-        box = QVBoxLayout()
-        box.setSpacing(2)
-        box.addWidget(body(title, 13))
-        box.addWidget(mute(desc, 12))
-        lay.addLayout(box, 1)
+        self._angle = 0
+        self.setFixedSize(size, size)
+        self._timer = QTimer(self)
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self._step)
+
+    def start(self) -> None:
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def stop(self) -> None:
+        self._timer.stop()
+
+    def _step(self) -> None:
+        self._angle = (self._angle - 9) % 360
+        self.update()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        pen = QPen(QColor(TEXT2))
+        pen.setWidthF(2.0)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        r = QRectF(2, 2, self.width() - 4, self.height() - 4)
+        p.drawArc(r, int(self._angle * 16), int(-100 * 16))
+        p.end()
+
+
+def _step_badge(n: int) -> QLabel:
+    lab = QLabel(str(n))
+    lab.setFixedSize(20, 20)
+    lab.setAlignment(Qt.AlignCenter)
+    lab.setStyleSheet(
+        "background: #2A313C; color: #A7B0BD; border-radius: 10px;"
+        " font-size: 10px; font-weight: 700;"
+    )
+    return lab
 
 
 class PairPage(QWidget):
@@ -55,176 +82,201 @@ class PairPage(QWidget):
         super().__init__(parent)
         self.app = app
         self._left = 0
+        self._nearby = False
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
         self._timer.timeout.connect(self._tick)
 
-        root = QHBoxLayout(self)
+        root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(16)
+        root.setSpacing(12)
 
-        # ------------------------------------------------------- 左：扫码卡
-        left, ll, _ = card(padding=(18, 16, 18, 16), spacing=12)
-        left.setFixedWidth(346)
+        center = QHBoxLayout()
+        center.addStretch(1)
+        self.panel = QFrame()
+        self.panel.setObjectName("PairPanel")
+        self.panel.setFixedWidth(460)
+        self.panel.setStyleSheet(
+            "QFrame#PairPanel { background: #151A21; border: 1px solid #232B36; border-radius: 16px; }"
+        )
+        col = QVBoxLayout(self.panel)
+        col.setContentsMargins(24, 24, 24, 24)
+        col.setSpacing(12)
 
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        head.addWidget(icon_label("qr", 16, TEXT2))
-        head.addWidget(h3("扫码连接"))
-        head.addStretch(1)
-        self.state_chip = Chip("等待扫码", "plain")
-        head.addWidget(self.state_chip)
-        ll.addLayout(head)
+        # ------------------------------------------------------ 标题
+        self.title = QLabel("用手机扫一下")
+        self.title.setAlignment(Qt.AlignCenter)
+        self.title.setWordWrap(True)
+        self.title.setStyleSheet(
+            f"color: {TEXT}; font-size: 24px; font-weight: 600; background: transparent;"
+        )
+        col.addWidget(self.title)
+        col.addSpacing(2)
 
-        qr_wrap = QFrame()
-        qr_wrap.setStyleSheet("background: #FFFFFF; border-radius: 10px;")
-        ql = QVBoxLayout(qr_wrap)
-        ql.setContentsMargins(12, 12, 12, 12)
+        # ------------------------------------------------------ 二维码
+        self.qr_tile = QFrame()
+        self.qr_tile.setObjectName("QrTile")
+        self.qr_tile.setFixedSize(216, 216)
+        self.qr_tile.setStyleSheet("QFrame#QrTile { background: #FFFFFF; border-radius: 16px; }")
+        ql = QVBoxLayout(self.qr_tile)
+        ql.setContentsMargins(6, 6, 6, 6)
         self.qr_label = QLabel()
-        self.qr_label.setFixedSize(216, 216)
+        self.qr_label.setFixedSize(204, 204)
         self.qr_label.setAlignment(Qt.AlignCenter)
         ql.addWidget(self.qr_label)
-        ll.addWidget(qr_wrap, 0, Qt.AlignHCenter)
+        self.qr_holder = QHBoxLayout()
+        self.qr_holder.addStretch(1)
+        self.qr_holder.addWidget(self.qr_tile)
+        self.qr_holder.addStretch(1)
+        col.addLayout(self.qr_holder)
 
-        self.qr_state = QLabel("二维码 2 分钟内有效，过期自动刷新")
-        self.qr_state.setAlignment(Qt.AlignCenter)
-        self.qr_state.setWordWrap(True)
-        self.qr_state.setStyleSheet(f"color: {TEXT3}; font-size: 12px;")
-        ll.addWidget(self.qr_state)
+        # ------------------------------------------------------ 三步
+        self.steps = QWidget()
+        self.steps.setStyleSheet("background: transparent;")
+        sl = QHBoxLayout(self.steps)
+        sl.setContentsMargins(0, 0, 0, 0)
+        sl.setSpacing(14)
+        sl.addStretch(1)
+        for i, text in enumerate(("安装 MirrorDeck", "点「扫码配对」", "对准此码")):
+            group = QHBoxLayout()
+            group.setSpacing(6)
+            group.addWidget(_step_badge(i + 1), 0, Qt.AlignVCenter)
+            lab = QLabel(text)
+            lab.setStyleSheet(f"color: {TEXT3}; font-size: 12px; background: transparent;")
+            group.addWidget(lab, 0, Qt.AlignVCenter)
+            sl.addLayout(group)
+        sl.addStretch(1)
+        col.addWidget(self.steps)
 
-        code_row = QHBoxLayout()
-        code_row.setSpacing(8)
-        cap = QLabel("配对码")
-        cap.setStyleSheet(f"color: {TEXT3}; font-size: 12px;")
-        code_row.addWidget(cap)
-        self.code_label = QLabel("------")
-        f = QFont("Cascadia Mono")
-        f.setPixelSize(20)
-        f.setWeight(QFont.DemiBold)
-        f.setLetterSpacing(QFont.AbsoluteSpacing, 2)
-        self.code_label.setFont(f)
-        self.code_label.setStyleSheet(f"color: {TEXT};")
-        code_row.addWidget(self.code_label)
-        self.code_new_btn = QPushButton()
-        self.code_new_btn.setIcon(icons.icon("refresh", 13, TEXT3))
-        self.code_new_btn.setFixedSize(22, 22)
-        self.code_new_btn.setObjectName("Ghost")
-        self.code_new_btn.setCursor(Qt.PointingHandCursor)
-        self.code_new_btn.setToolTip("换一个配对码")
-        self.code_new_btn.clicked.connect(self._rotate_code)
-        code_row.addWidget(self.code_new_btn)
-        code_row.addStretch(1)
-        ll.addLayout(code_row)
+        # ------------------------------------------------------ 倒计时
+        self.countdown = QLabel("二维码 2:00 后刷新 · 只在本局域网内有效")
+        self.countdown.setAlignment(Qt.AlignCenter)
+        self.countdown.setStyleSheet(f"color: {TEXT3}; font-size: 11.5px; background: transparent;")
+        col.addWidget(self.countdown)
 
-        ll.addWidget(
-            mute("手机端也可以不扫码：点「输入配对码」，敲上面这 6 位数字即可找到这台电脑。", 12)
+        # ------------------------------------------------------ 按钮
+        self.near_btn = QPushButton("改用附近的电脑")
+        self.near_btn.setCursor(Qt.PointingHandCursor)
+        self.near_btn.setFixedHeight(32)
+        self.near_btn.setIcon(icons.icon("wifi", 13, ACCENT))
+        self.near_btn.setStyleSheet(
+            "QPushButton { background: #2B2317; color: #E8B878; border: 1px solid #40321F;"
+            " border-radius: 8px; padding: 0 14px; font-size: 12px; }"
+            "QPushButton:hover { background: #352A1A; }"
         )
+        self.near_btn.clicked.connect(lambda: self._show_near(True))
+        row1 = QHBoxLayout()
+        row1.addStretch(1)
+        row1.addWidget(self.near_btn)
+        row1.addStretch(1)
+        col.addLayout(row1)
+        self.near_row1 = row1
+        self.btn_row = row1
 
-        ll.addWidget(HLine())
-
-        addr_row = QHBoxLayout()
-        addr_row.setSpacing(8)
-        addr_cap = QLabel("本机地址")
-        addr_cap.setStyleSheet(f"color: {TEXT3}; font-size: 12px;")
-        addr_row.addWidget(addr_cap)
-        self.addr_label = mono("—", 12, TEXT)
-        addr_row.addWidget(self.addr_label)
-        addr_row.addStretch(1)
-        cp = QPushButton()
-        cp.setIcon(icons.icon("copy", 13, TEXT3))
-        cp.setFixedSize(22, 22)
-        cp.setToolTip("复制地址")
-        cp.setCursor(Qt.PointingHandCursor)
-        cp.setObjectName("Ghost")
-        cp.clicked.connect(self._copy_addr)
-        addr_row.addWidget(cp)
-        ll.addLayout(addr_row)
-
-        self.refresh_btn = QPushButton("刷新二维码")
-        self.refresh_btn.setIcon(icons.icon("refresh", 13, TEXT2))
-        self.refresh_btn.setCursor(Qt.PointingHandCursor)
-        self.refresh_btn.setFixedHeight(32)
-        self.refresh_btn.clicked.connect(self.regenerate)
-        ll.addWidget(self.refresh_btn)
-
-        ll.addWidget(
-            mute(
-                "二维码只在本次会话有效，手机连上后自动失效，画面与声音全部走局域网直连，"
-                "不经过任何中转服务器。",
-                11,
-            )
+        self.install_btn = QPushButton("手机还没装 App？打开安装包")
+        self.install_btn.setCursor(Qt.PointingHandCursor)
+        self.install_btn.setFixedHeight(28)
+        self.install_btn.setIcon(icons.icon("usb", 13, TEXT3))
+        self.install_btn.setStyleSheet(
+            "QPushButton { background: transparent; color: #8C95A3; border: none;"
+            " font-size: 12px; padding: 0 6px; }"
+            "QPushButton:hover { color: #C6CDD8; }"
         )
-        ll.addStretch(1)
-        root.addWidget(left, 0)
+        self.install_btn.clicked.connect(self._install_help)
+        row2 = QHBoxLayout()
+        row2.addStretch(1)
+        row2.addWidget(self.install_btn)
+        row2.addStretch(1)
+        col.addLayout(row2)
+        self.install_row = row2
 
-        # ------------------------------------------------------- 右：步骤与备选
-        right = QVBoxLayout()
-        right.setSpacing(12)
-
-        step_card, sl, _ = card("三步完成无线投屏", Chip("局域网直连", "info"))
-        for i, (t, d) in enumerate(
-            (
-                (
-                    "在手机上打开「MirrorDeck」App",
-                    "Android 端安装包见项目 android 目录，或直接用系统扫描。",
-                ),
-                (
-                    "扫描左侧二维码",
-                    "电脑与手机需在同一个 Wi-Fi 下，扫码后手机自动填写地址与配对码。",
-                ),
-                (
-                    "在手机弹窗点「开始投屏」",
-                    "系统会弹出录屏授权，允许后电脑端即刻出现画面，音频同步过来。",
-                ),
-            ),
-            start=1,
-        ):
-            sl.addWidget(StepItem(i, t, d))
-        right.addWidget(step_card)
-
-        usb_card, ul, _ = card("已有数据线？一次配对即可无线", Chip("推荐", "ok"))
-        ul.addWidget(
-            mute(
-                "先用 USB 连上电脑，点下面的按钮，工具会自动打开手机的无线调试端口，"
-                "把地址记进已配对历史。之后拔掉数据线，也能点一下就连接回来。",
-                12,
-            )
+        # ------------------------------------------------------ 附近的电脑
+        self.near_box = QWidget()
+        self.near_box.setStyleSheet("background: transparent;")
+        nb = QVBoxLayout(self.near_box)
+        nb.setContentsMargins(0, 0, 0, 0)
+        nb.setSpacing(12)
+        tip = QLabel(
+            "在手机上打开 MirrorDeck，点「附近的电脑」，这台电脑就会出现在列表里；"
+            "要点另一台电脑，就在那台电脑上也打开这一页。"
         )
-        self.usb_btn = QPushButton("用 USB 开启无线投屏")
-        self.usb_btn.setCursor(Qt.PointingHandCursor)
-        self.usb_btn.setFixedHeight(32)
-        self.usb_btn.clicked.connect(self.app.enable_wireless_via_usb)
-        ul.addWidget(self.usb_btn, 0, Qt.AlignLeft)
-        right.addWidget(usb_card)
+        tip.setAlignment(Qt.AlignCenter)
+        tip.setWordWrap(True)
+        tip.setStyleSheet(f"color: {TEXT3}; font-size: 12.5px; background: transparent;")
+        nb.addWidget(tip)
 
-        disc_card, dcl, _ = card("局域网发现", Chip("自动广播", "info"))
-        drow = QHBoxLayout()
-        drow.setSpacing(8)
-        self.radio_dot = StatusDot(OK, self, size=8)
-        drow.addWidget(self.radio_dot)
-        self.radio_state = QLabel("正在广播")
-        self.radio_state.setStyleSheet(f"color: {TEXT2};")
-        drow.addWidget(self.radio_state)
-        drow.addStretch(1)
-        dcl.addLayout(drow)
-        self.radio_name = mono("—", 11, TEXT3)
-        dcl.addWidget(self.radio_name)
-        self.disc_switch = QCheckBox("允许附近的手机点一下就连接")
-        self.disc_switch.setCursor(Qt.PointingHandCursor)
-        self.disc_switch.setChecked(bool(self.app.server.discoverable))
-        self.disc_switch.toggled.connect(self._toggle_discoverable)
-        dcl.addWidget(self.disc_switch)
-        dcl.addWidget(
-            mute(
-                "手机打开「MirrorDeck」→ 首页 → 「附近的电脑」，列表里会出现这台电脑，"
-                "点它一下弹出确认，再点开始投屏即可，不用输配对码。同一 Wi-Fi 下有几台电脑就列几条，"
-                "互不干扰。",
-                12,
-            )
+        self.near_row = QWidget()
+        self.near_row.setStyleSheet("background: transparent;")
+        nr = QHBoxLayout(self.near_row)
+        nr.setContentsMargins(0, 0, 0, 0)
+        nr.setSpacing(8)
+        nr.addStretch(1)
+        self.near_spin = _Spinner(16)
+        self.near_spin.start()
+        nr.addWidget(self.near_spin)
+        self.near_name = QLabel("正在查找设备…")
+        self.near_name.setStyleSheet(f"color: {TEXT3}; font-size: 12px; background: transparent;")
+        nr.addWidget(self.near_name)
+        nr.addStretch(1)
+        nb.addWidget(self.near_row)
+
+        self.back_btn = QPushButton("显示二维码")
+        self.back_btn.setCursor(Qt.PointingHandCursor)
+        self.back_btn.setFixedHeight(28)
+        self.back_btn.setStyleSheet(
+            "QPushButton { background: transparent; color: #8C95A3; border: none; font-size: 12px; }"
+            "QPushButton:hover { color: #C6CDD8; }"
         )
-        right.addWidget(disc_card)
+        self.back_btn.clicked.connect(lambda: self._show_near(False))
+        row3 = QHBoxLayout()
+        row3.addStretch(1)
+        row3.addWidget(self.back_btn)
+        row3.addStretch(1)
+        nb.addLayout(row3)
+        self.near_wrap = QWidget()
+        self.near_wrap.setStyleSheet("background: transparent;")
+        nw = QVBoxLayout(self.near_wrap)
+        nw.setContentsMargins(0, 0, 0, 0)
+        nw.addStretch(1)
+        nw.addWidget(self.near_box)
+        nw.addStretch(1)
+        col.addWidget(self.near_wrap, 1)
+        self.near_wrap.hide()
 
-        log_card, cl, _ = card("连接日志")
+        # ------------------------------------------------------ 连接中
+        self.working = QWidget()
+        self.working.setStyleSheet("background: transparent;")
+        wl = QHBoxLayout(self.working)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.setSpacing(10)
+        wl.addStretch(1)
+        self.work_spin = _Spinner(18)
+        wl.addWidget(self.work_spin)
+        self.work_text = QLabel("正在连接…")
+        self.work_text.setStyleSheet(f"color: {TEXT2}; font-size: 13px;")
+        wl.addWidget(self.work_text)
+        wl.addStretch(1)
+        col.addWidget(self.working)
+        self.working.hide()
+        col.addStretch(1)
+
+        center.addStretch(1)
+        body = QWidget()
+        body.setFixedWidth(640)
+        self.body_col = QVBoxLayout(body)
+        self.body_col.setContentsMargins(0, 0, 0, 0)
+        self.body_col.setSpacing(12)
+        panel_row = QHBoxLayout()
+        panel_row.addStretch(1)
+        panel_row.addWidget(self.panel)
+        panel_row.addStretch(1)
+        self.body_col.addLayout(panel_row)
+        center.addWidget(body)
+        center.addStretch(1)
+        root.addLayout(center, 1)
+
+        # ------------------------------------------------------ 日志
+        log_card, ll, _ = card("连接日志", padding=(16, 12, 16, 12), spacing=8)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setFont(mono_font(11))
@@ -232,9 +284,8 @@ class PairPage(QWidget):
             f"QPlainTextEdit {{ background: #0F1317; border: 1px solid {BORDER}; border-radius: 7px;"
             f" padding: 7px 9px; color: {TEXT3}; }}"
         )
-        self.log_view.setMinimumHeight(120)
-        cl.addWidget(self.log_view, 1)
-
+        self.log_view.setMinimumHeight(80)
+        ll.addWidget(self.log_view, 1)
         lrow = QHBoxLayout()
         lrow.setSpacing(8)
         self.copy_log_btn = QPushButton("复制日志")
@@ -246,33 +297,43 @@ class PairPage(QWidget):
         lrow.addWidget(self.copy_log_btn)
         lrow.addWidget(self.open_log_btn)
         lrow.addStretch(1)
-        cl.addLayout(lrow)
-        right.addWidget(log_card, 1)
-
-        root.addLayout(right, 1)
+        self.addr_label = mono("", 11, TEXT3)
+        lrow.addWidget(self.addr_label)
+        ll.addLayout(lrow)
+        self.body_col.addWidget(log_card, 1)
 
         self.app.server.client_connected.connect(self._on_connected)
         self.app.server.client_disconnected.connect(self._on_disconnected)
         self.app.server.log.connect(self.append_log)
         self.reload()
 
-    # ------------------------------------------------------------- actions
-    def _toggle_discoverable(self, on: bool) -> None:
-        self.app.server.discoverable = bool(on)
-        self.append_log(
-            "局域网发现：已允许附近手机一键连接" if on else "局域网发现：已关闭一键连接，手机需输配对码"
-        )
-        self._refresh_radio()
+    # ------------------------------------------------------------- 视图切换
+    def _show_near(self, on: bool) -> None:
+        self._nearby = on
+        self.title.setText("改用附近的电脑" if on else "用手机扫一下")
+        for w in (self.qr_tile, self.steps, self.countdown, self.near_btn, self.install_btn):
+            w.setVisible(not on)
+        self.near_wrap.setVisible(on)
+        if on:
+            self.near_spin.start()
+            if not self.app.server._running:
+                self.regenerate(keep_connected=True)
+            self._refresh_radio()
 
     def _refresh_radio(self) -> None:
         srv = self.app.server
         up = bool(srv._running and srv._udp)
-        self.radio_dot.set_color(OK if up else WARN, pulse=up)
-        self.radio_state.setText(
-            "正在广播 · 每 3 秒一次 · UDP 8789" if up else "未广播 · 配对服务没起来"
+        self.near_name.setText(
+            "正在查找设备…（这台电脑在广播，等手机来点）" if up else "配对服务没起来，稍后自动重试"
         )
-        self.radio_name.setText(f"{srv.display_name} · {lan_ip()}:{srv.port} · id {srv.device_id}")
+        if up:
+            self.near_spin.start()
+            self.near_name.setStyleSheet(f"color: {TEXT3}; font-size: 12px; background: transparent;")
+        else:
+            self.near_spin.stop()
+            self.near_name.setStyleSheet(f"color: {WARN}; font-size: 12px; background: transparent;")
 
+    # ------------------------------------------------------------- 日志/地址
     def _copy_log(self) -> None:
         text = self.log_view.toPlainText().strip() or logbook.read_tail()
         QGuiApplication.clipboard().setText(text)
@@ -280,10 +341,22 @@ class PairPage(QWidget):
 
     def _open_log(self) -> None:
         try:
-            os.startfile(logbook.path_str())  # noqa: S606  (Windows 上直接用默认程序打开)
+            os.startfile(logbook.path_str())  # noqa: S606
         except Exception:
             self.app.toast("日志位置：" + logbook.path_str())
 
+    def _install_help(self) -> None:
+        apk = project_root() / "dist" / "MirrorDeck-v1.6.4.apk"
+        if apk.exists():
+            try:
+                os.system(f'explorer /select,"{apk}"')
+                self.app.toast("已定位到 APK，拷到手机安装即可", "ok")
+                return
+            except Exception:
+                pass
+        self.app.toast("手机端安装包：Releases 页下载 MirrorDeck-v1.6.4.apk", "warn")
+
+    # ------------------------------------------------------------- 二维码
     def reload(self) -> None:
         self.addr_label.setText(f"{lan_ip()}:{CFG.server_port}")
         self.regenerate(keep_connected=True)
@@ -293,37 +366,29 @@ class PairPage(QWidget):
         if not self.app.server._running:
             ok, err = self.app.server.start(CFG.server_port)
             if not ok:
-                self.qr_state.setText(err)
-                self.state_chip.setText("端口占用")
-                self.state_chip.set_tone("err")
+                self.countdown.setText(err)
                 return
         if not keep_connected:
             self.app.server.rotate_token()
-        self.code_label.setText(_pretty_code(self.app.server.code))
-        pm = qr_pixmap(self.app.server.qr_payload(), 216)
-        self.qr_label.setPixmap(pm)
+        self.qr_label.setPixmap(qr_pixmap(self.app.server.qr_payload(), 204))
         self._left = 120
         self._timer.start()
         self._set_qr_dim(False)
         if not self.app.server.is_connected():
-            self.state_chip.setText("等待扫码")
-            self.state_chip.set_tone("plain")
-            self.qr_state.setText("二维码 2 分钟内有效，过期自动刷新")
+            self.countdown.setText("二维码 2:00 后刷新 · 只在本局域网内有效")
 
     def _tick(self) -> None:
         self._left -= 1
         if self._left <= 0:
+            # 参考项目没有刷新按钮：到点自己换一张码，界面上不出现"过期"这种死路
             self._timer.stop()
-            # 过期就真的作废旧码，界面上那张变灰的二维码确实不能再用了
-            self.app.server.rotate_token()
-            self.code_label.setText(_pretty_code(self.app.server.code))
-            self._set_qr_dim(True)
-            self.qr_state.setText("二维码已过期，点上方按钮刷新")
-            self.state_chip.setText("已过期")
-            self.state_chip.set_tone("warn")
+            self.regenerate()
+            self.append_log("二维码到期，已自动换新")
         else:
             if not self.app.server.is_connected():
-                self.qr_state.setText(f"二维码 {self._left // 60:02d}:{self._left % 60:02d} 内有效")
+                self.countdown.setText(
+                    f"二维码 {self._left // 60}:{self._left % 60:02d} 后刷新 · 只在本局域网内有效"
+                )
 
     def _set_qr_dim(self, dim: bool) -> None:
         if dim:
@@ -333,38 +398,22 @@ class PairPage(QWidget):
         else:
             self.qr_label.setGraphicsEffect(None)
 
-    def _rotate_code(self) -> None:
-        if not self.app.server._running:
-            ok, err = self.app.server.start(CFG.server_port)
-            if not ok:
-                self.app.toast(err, "err")
-                return
-        self.app.server.rotate_token(new_code=True)
-        self.code_label.setText(_pretty_code(self.app.server.code))
-        self.app.toast("已换一个新配对码", "ok")
-
-    def _copy_addr(self) -> None:
-        from PySide6.QtWidgets import QApplication
-
-        QApplication.clipboard().setText(f"{lan_ip()}:{CFG.server_port}")
-        self.app.toast("地址已复制", "ok")
-
+    # ------------------------------------------------------------- 连接事件
     def _on_connected(self, info) -> None:
         self._timer.stop()
         self._set_qr_dim(True)
-        self.state_chip.setText("已连接")
-        self.state_chip.set_tone("ok")
-        self.qr_state.setText(f"{info.name} 已扫码连接")
+        self.countdown.setText(f"{info.name} 已连接，画面马上出来")
+        self.working.show()
+        self.work_spin.start()
+        self.work_text.setText(f"正在连接 {info.name}…")
         self.append_log(f"已连接 {info.name} · {info.address} · {info.width}×{info.height}")
 
     def _on_disconnected(self) -> None:
-        self.state_chip.setText("已断开")
-        self.state_chip.set_tone("plain")
+        self.working.hide()
+        self.work_spin.stop()
         self._set_qr_dim(False)
-        # 不能在这里换码：手机端断线后会自动拿同一个码重连，
-        # 一换码它就变成"配对码已过期"（这个坑真机上踩过）。
         if not self.app.server.is_connected():
-            self.qr_state.setText("已断开，可以重新扫码；二维码仍然有效")
+            self.countdown.setText("已断开，可以重新扫码；二维码仍然有效")
             if self._left <= 0:
                 self._left = 120
                 self._timer.start()
@@ -374,10 +423,3 @@ class PairPage(QWidget):
         self.log_view.appendPlainText(f"{ts}  {line}")
         sb = self.log_view.verticalScrollBar()
         sb.setValue(sb.maximum())
-
-
-def _pretty_code(code: str) -> str:
-    code = str(code)
-    if len(code) == 6:
-        return f"{code[:3]} {code[3:]}"
-    return code
