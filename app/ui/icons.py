@@ -464,6 +464,92 @@ def _draw(name: str, p: QPainter, color: str) -> None:
             _line(p, x, 10.2, x + 0.6, 10.2)
         _line(p, 7.4, 13.8, 16.6, 13.8)
 
+    elif name == "moon":
+        path = QPainterPath()
+        path.moveTo(16.4, 3.6)
+        path.cubicTo(10.2, 4.4, 6.6, 11.4, 10.8, 16.2)
+        path.cubicTo(13.6, 19.4, 18.0, 19.0, 19.8, 16.4)
+        path.cubicTo(14.0, 16.6, 11.0, 10.4, 16.4, 3.6)
+        p.drawPath(path)
+
+    elif name == "flashlight":
+        path = QPainterPath()
+        path.moveTo(9.2, 3.4)
+        path.lineTo(14.8, 3.4)
+        path.lineTo(13.8, 8.2)
+        path.lineTo(10.2, 8.2)
+        path.closeSubpath()
+        p.drawPath(path)
+        _rr(p, 10.2, 8.2, 3.6, 12.4, 1.6)
+        _line(p, 10.2, 12.4, 13.8, 12.4)
+
+    elif name == "bluetooth":
+        path = QPainterPath()
+        path.moveTo(12.0, 3.0)
+        path.lineTo(17.0, 7.4)
+        path.lineTo(7.0, 16.6)
+        path.moveTo(12.0, 3.0)
+        path.lineTo(7.0, 7.4)
+        path.lineTo(17.0, 16.6)
+        path.lineTo(12.0, 21.0)
+        p.drawPath(path)
+
+    elif name == "hotspot":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QPointF(12.0, 12.0), 1.8, 1.8)
+        _pen(p, color, 1.6)
+        p.drawArc(QRectF(6.6, 6.6, 10.8, 10.8), 45 * 16, 90 * 16)
+        p.drawArc(QRectF(6.6, 6.6, 10.8, 10.8), 225 * 16, 90 * 16)
+        p.drawArc(QRectF(3.4, 3.4, 17.2, 17.2), 45 * 16, 90 * 16)
+        p.drawArc(QRectF(3.4, 3.4, 17.2, 17.2), 225 * 16, 90 * 16)
+
+    elif name == "send":
+        path = QPainterPath()
+        path.moveTo(3.2, 11.2)
+        path.lineTo(21.0, 3.8)
+        path.lineTo(13.6, 20.8)
+        path.lineTo(10.6, 13.2)
+        path.closeSubpath()
+        p.drawPath(path)
+        _line(p, 10.6, 13.2, 21.0, 3.8)
+
+    elif name == "locate":
+        p.drawEllipse(QPointF(12.0, 12.0), 6.2, 6.2)
+        _line(p, 12.0, 2.4, 12.0, 5.4)
+        _line(p, 12.0, 18.6, 12.0, 21.6)
+        _line(p, 2.4, 12.0, 5.4, 12.0)
+        _line(p, 18.6, 12.0, 21.6, 12.0)
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QPointF(12.0, 12.0), 1.6, 1.6)
+
+    elif name == "mic":
+        _rr(p, 9.4, 2.8, 5.2, 10.2, 2.6)
+        path = QPainterPath()
+        path.moveTo(6.2, 11.4)
+        path.cubicTo(6.2, 17.4, 17.8, 17.4, 17.8, 11.4)
+        p.drawPath(path)
+        _line(p, 12.0, 16.6, 12.0, 21.0)
+        _line(p, 9.0, 21.0, 15.0, 21.0)
+
+    elif name == "pencil":
+        _line(p, 4.2, 19.8, 8.2, 18.8)
+        path = QPainterPath()
+        path.moveTo(8.2, 18.8)
+        path.lineTo(19.2, 7.8)
+        path.lineTo(16.2, 4.8)
+        path.lineTo(5.2, 15.8)
+        path.closeSubpath()
+        p.drawPath(path)
+
+    elif name == "clipboard":
+        _rr(p, 5.0, 4.4, 14.0, 16.6, 2.4)
+        _rr(p, 9.0, 2.6, 6.0, 3.4, 1.4)
+        _line(p, 8.2, 10.0, 15.8, 10.0)
+        _line(p, 8.2, 13.4, 15.8, 13.4)
+        _line(p, 8.2, 16.8, 13.0, 16.8)
+
     else:  # 兜底：细描边圆
         p.drawEllipse(QPointF(12.0, 12.0), 7.0, 7.0)
 

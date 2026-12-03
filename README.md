@@ -13,12 +13,12 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.6.6.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.6/MirrorDeck-Setup-v1.6.6.exe) | 安装包，27.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Android 8.0+ | [`MirrorDeck-v1.6.6.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.6/MirrorDeck-v1.6.6.apk) | 手机端安装包，6.8 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.6.7.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.7/MirrorDeck-Setup-v1.6.7.exe) | 安装包，27.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Android 8.0+ | [`MirrorDeck-v1.6.7.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.7/MirrorDeck-v1.6.7.apk) | 手机端安装包，6.8 MB |
 
 免安装版：运行 `build_pc.bat` 生成的 `dist\pc\MirrorDeck\` 是 onedir 目录，整个拷走双击 `MirrorDeck.exe` 即可用。
 
-> 两端版本号需一致（当前 **1.6.6**）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（当前 **1.6.7**）。Android 端包名 `com.yingchuang.cast`。
 
 ![首页](docs/screenshots/01-cast.png)
 
@@ -29,6 +29,18 @@
 ---
 
 ## 更新日志
+
+### v1.6.7 — 首页照参考项目重排
+
+- **首页整页换成参考项目 `HomePage.qml` 的排法**：左边「功能指南提示条 → 设备卡 → 投屏 / 发送文件 / 发送剪贴板 / 查找手机 → 通知」，
+  右边「手机控制（勿扰 / 手电筒 / Wi-Fi / 蓝牙 / 热点）→ 声音与显示 → 接续相机 / 手机作为摄像头 → 在手机上输入 → 聊天」。
+- **四个动作换成参考项目的卡片样式**：图标在左上、文字在左下，悬停提亮；发送剪贴板、查找手机是新入口。
+- **通知卡**：右上「暂停弹窗」开关（等价于关 Windows 通知），下面「通知使用权」胶囊一点打开手机上的设置页。
+- **手机控制走 ADB 真开关**：勿扰 / Wi-Fi / 蓝牙能读状态、能开关；手电筒、热点需要手机端，方块置灰并标注。
+- **声音与显示**：「在此电脑上播放手机声音」可用（带音量滑杆）；「手机作为扬声器」「在手机上播放」需要手机端，置灰。
+- **在手机上输入**：英文用 `input text`，中文用 ADBKeyboard 广播；**聊天**显示最近三条短信会话。
+- 原来的快捷操作 / 快捷键 / 时间线三张卡下版面（功能仍在工具条与设置里）。
+- 版本 1.6.7（`versionCode 30`）。
 
 ### v1.6.4 — 首页改成看板，手机通知直接摆在电脑上
 
@@ -670,8 +682,8 @@ build-apk.bat
 
 | 命令 | 作用 |
 | --- | --- |
-| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（86.7 MB）+ `dist\MirrorDeck-PC-v1.6.6.zip`（36.3 MB） |
-| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.6.exe`（27.2 MB） |
+| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（86.7 MB）+ `dist\MirrorDeck-PC-v1.6.7.zip`（36.3 MB） |
+| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.7.exe`（27.2 MB） |
 | `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传两个安装包；加 `-DryRun` 只看计划不动远程 |
 
 发版前把版本号改在两处：`app/paths.py` 的 `VERSION` 与 `android/app/build.gradle.kts` 的 `versionName`，
