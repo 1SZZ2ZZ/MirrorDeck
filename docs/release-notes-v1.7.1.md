@@ -20,4 +20,5 @@
 ## 安装
 
 - Windows 10/11：`MirrorDeck-Setup-v1.7.1.exe`
+- Windows 10/11 免安装：`MirrorDeck-PC-v1.7.1.zip`（解压后双击 `MirrorDeck.exe`）
 - Android 8.0+：`MirrorDeck-v1.7.1.apk`

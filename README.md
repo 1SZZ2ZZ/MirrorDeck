@@ -13,10 +13,11 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.7.1.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.1/MirrorDeck-Setup-v1.7.1.exe) | 安装包，29.6 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.7.1.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.1/MirrorDeck-Setup-v1.7.1.exe) | 安装包，31.7 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Windows 10/11（免安装） | [`MirrorDeck-PC-v1.7.1.zip`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.1/MirrorDeck-PC-v1.7.1.zip) | 解压后双击 `MirrorDeck.exe` 即可用，40.8 MB，无需安装 |
 | Android 8.0+ | [`MirrorDeck-v1.7.1.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.1/MirrorDeck-v1.7.1.apk) | 手机端安装包，6.8 MB |
 
-免安装版：运行 `build_pc.bat` 生成的 `dist\pc\MirrorDeck\` 是 onedir 目录，整个拷走双击 `MirrorDeck.exe` 即可用。
+免安装版也可以自己运行 `build_pc.bat` 生成 `dist\pc\MirrorDeck\`，整个目录拷走后双击 `MirrorDeck.exe`。
 
 > 两端版本号需一致（当前 **1.7.1**）。Android 端包名 `com.yingchuang.cast`。
 
@@ -714,9 +715,9 @@ build-apk.bat
 
 | 命令 | 作用 |
 | --- | --- |
-| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（97.5 MB）+ `dist\MirrorDeck-PC-v1.7.1.zip`（39.8 MB） |
-| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.7.1.exe`（29.6 MB） |
-| `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传两个安装包；加 `-DryRun` 只看计划不动远程 |
+| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（99.8 MB）+ `dist\MirrorDeck-PC-v1.7.1.zip`（40.8 MB） |
+| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.7.1.exe`（31.7 MB） |
+| `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传安装包、免安装包与 APK；加 `-DryRun` 只看计划不动远程 |
 
 发版前把版本号改在两处：`app/paths.py` 的 `VERSION` 与 `android/app/build.gradle.kts` 的 `versionName`，
 脚本会校验两者一致，不一致直接退出。

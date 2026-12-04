@@ -32,6 +32,7 @@ $tag = "v$ver"
 
 # ---------- 2. 产物 ----------
 $setup = Join-Path $root "dist\MirrorDeck-Setup-v$ver.exe"
+$zip = Join-Path $root "dist\MirrorDeck-PC-v$ver.zip"
 $apk = Join-Path $root "dist\MirrorDeck-v$ver.apk"
 $apkBuild = Join-Path $root 'android\app\build\outputs\apk\release\app-release.apk'
 
@@ -42,6 +43,7 @@ if (-not (Test-Path $apk) -and (Test-Path $apkBuild)) {
 
 $missing = @()
 if (-not (Test-Path $setup)) { $missing += "dist\MirrorDeck-Setup-v$ver.exe（跑 build_installer.bat）" }
+if (-not (Test-Path $zip)) { $missing += "dist\MirrorDeck-PC-v$ver.zip（跑 build_pc.bat）" }
 if (-not (Test-Path $apk)) { $missing += "dist\MirrorDeck-v$ver.apk（跑 gradle assembleRelease）" }
 if ($missing.Count -gt 0) {
     Write-Host "缺少安装包：" -ForegroundColor Red
@@ -49,7 +51,7 @@ if ($missing.Count -gt 0) {
     exit 1
 }
 
-Write-Host ("安装包: Setup {0:N2} MB / APK {1:N2} MB" -f ((Get-Item $setup).Length / 1MB), ((Get-Item $apk).Length / 1MB))
+Write-Host ("安装包: Setup {0:N2} MB / ZIP {1:N2} MB / APK {2:N2} MB" -f ((Get-Item $setup).Length / 1MB), ((Get-Item $zip).Length / 1MB), ((Get-Item $apk).Length / 1MB))
 
 # ---------- 3. git 提交 + tag ----------
 $git = (Get-Command git -ErrorAction SilentlyContinue).Source
@@ -60,7 +62,7 @@ if (-not $git) {
 if (-not $git) { Fail "没找到 git.exe" }
 
 if ($DryRun) {
-    Write-Host "[DryRun] 将执行: git add/commit/push，打 tag $tag，创建 Release 并上传两个包"
+    Write-Host "[DryRun] 将执行: git add/commit/push，打 tag $tag，创建 Release 并上传三个包"
     & $git -c core.quotepath=false status --short
     exit 0
 }
@@ -173,7 +175,7 @@ if ($existing) {
 $have = @()
 try { $have = (Invoke-RestMethod "https://api.github.com/repos/$repo/releases/$($rel.id)/assets" -Headers $h -TimeoutSec 30).name } catch {}
 
-foreach ($f in @($setup, $apk)) {
+foreach ($f in @($setup, $zip, $apk)) {
     $leaf = Split-Path $f -Leaf
     if ($have -contains $leaf) { Write-Host "已存在，跳过: $leaf"; continue }
     $up = "https://uploads.github.com/repos/$repo/releases/$($rel.id)/assets?name=$([uri]::EscapeDataString($leaf))"
