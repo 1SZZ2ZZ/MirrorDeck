@@ -20,11 +20,11 @@
 
 > 两端版本号需一致（当前 **1.7.1**）。Android 端包名 `com.yingchuang.cast`。
 
-![首页](docs/screenshots/01-cast.png)
+![首页](docs/screenshots/10-home-window.png)
 
-| 配对 | 高清设置 |
+| 配对 | 画质设置 |
 | --- | --- |
-| ![配对](docs/screenshots/02-pair.png) | ![高清设置](docs/screenshots/07-hd-panel.png) |
+| ![配对](docs/screenshots/11-pair-window.png) | ![画质设置](docs/screenshots/12-settings-window.png) |
 
 ---
 
