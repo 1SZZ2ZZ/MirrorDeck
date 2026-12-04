@@ -382,6 +382,27 @@ class Adb:
         rc, out, err = self.run(["pull", remote, str(local_dir)], serial, timeout=1800)
         return rc == 0, (out + err).strip()
 
+    def delete_media(self, serial: str, ids: list[str]) -> tuple[list[str], str]:
+        """删除手机会媒体库里的图片；返回 (实际删除的 id, 最后一条错误)。"""
+        done: list[str] = []
+        last_error = ""
+        for image_id in ids:
+            image_id = str(image_id).strip()
+            if not image_id:
+                continue
+            uri = f"content://media/external/images/media/{image_id}"
+            rc, out, err = self.run(
+                ["shell", "content", "delete", "--uri", uri], serial, timeout=25
+            )
+            text = (out + err).strip()
+            # content delete 会打印 "Deleted 0 rows"；只看退出码会把已不存在的照片
+            # 当成删除成功，网格就会先消失、刷新后又回来。
+            if rc == 0 and "Deleted 0" not in text:
+                done.append(image_id)
+            elif text:
+                last_error = text
+        return done, last_error
+
     def screencap(self, serial: str) -> bytes | None:
         try:
             proc = tools.run(self._cmd(["exec-out", "screencap", "-p"], serial), timeout=30)

@@ -272,6 +272,7 @@ class SmsPage(QWidget):
         self.current = ""
         self.current_msgs: list = []
         self._rows: dict[str, ThreadRow] = {}
+        self._hint_widget: QWidget | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 18)
@@ -566,6 +567,8 @@ class SmsPage(QWidget):
             return
         if self.stack.currentWidget() is self.idle_host:
             self.stack.setCurrentWidget(self.content)
+        if self._hint_widget is not None:
+            self._drop_hint()
         addr = msg.address
         self.threads.setdefault(addr, []).insert(0, msg)
         total = sum(len(bucket) for bucket in self.threads.values())
@@ -592,7 +595,8 @@ class SmsPage(QWidget):
         src = self.app.media_source()
         if src is None:
             self.loading.hide_overlay()
-            self.count_chip.setText("未连接")
+            connected = self.app.active_device() is not None
+            self.count_chip.setText("准备中" if connected else "未连接")
             self.list.clear()
             self._rows.clear()
             self.current = ""
@@ -601,11 +605,18 @@ class SmsPage(QWidget):
             self.copy_btn.setEnabled(False)
             self.copy_all_btn.setEnabled(False)
             self.stack.setCurrentWidget(self.content)
-            self._show_hint(
-                "还没有连接设备",
-                "连上手机后短信会同步到这里，验证码可以一键复制。",
-                [("USB 连接", self.app.connect_usb), ("扫码配对", self.app.open_pairing)],
-            )
+            if connected:
+                self._show_hint(
+                    "手机已连接，正在准备短信通道",
+                    "短信会在通道就绪后自动出现；如果一直停在这里，改用数据线连接再试一次。",
+                    [("重新读取", self.reload), ("改用数据线", self.app.connect_usb)],
+                )
+            else:
+                self._show_hint(
+                    "还没有连接设备",
+                    "连上手机后短信会同步到这里，验证码可以一键复制。",
+                    [("USB 连接", self.app.connect_usb), ("扫码配对", self.app.open_pairing)],
+                )
             return
         self.stack.setCurrentWidget(self.content)
         self.status_label.setText("正在读取…")
@@ -621,6 +632,9 @@ class SmsPage(QWidget):
         for m in messages:
             self.threads.setdefault(m.address or "未知号码", []).append(m)
         self.count_chip.setText(f"{len(messages)} 条")
+        # 手机连上后上一次的“未连接”提示必须撤掉，不能压在会话列表上面。
+        if self._hint_widget is not None:
+            self._drop_hint()
         self._fill_list()
         self.status_label.setText(f"更新于 {__import__('time').strftime('%H:%M:%S')}")
         self.loading.hide_overlay()
@@ -715,17 +729,33 @@ class SmsPage(QWidget):
             self.bubble_lay.insertWidget(self.bubble_lay.count() - 1, holder)
         QTimer.singleShot(30, lambda: self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().maximum()))
 
+    def _drop_hint(self) -> None:
+        """只撤掉空状态，不碰已经加载出来的短信气泡。"""
+        hint = self._hint_widget
+        if hint is None:
+            return
+        idx = self.bubble_lay.indexOf(hint)
+        if idx >= 0:
+            item = self.bubble_lay.takeAt(idx)
+            if item and item.widget():
+                item.widget().deleteLater()
+        self._hint_widget = None
+
     def _clear_bubbles(self) -> None:
         while self.bubble_lay.count() > 1:
             item = self.bubble_lay.takeAt(0)
             w = item.widget()
             if w:
                 w.deleteLater()
+        self._hint_widget = None
 
     def _show_hint(self, title: str, desc: str, actions=None) -> None:
         self._clear_bubbles()
         hint = EmptyState("chat", title, desc, actions, self.bubble_host, 60)
-        self.bubble_lay.insertWidget(0, hint)
+        # 上下各一条 stretch，让空状态落在右侧面板的正中间，而不是贴着顶部。
+        self.bubble_lay.insertStretch(0, 1)
+        self.bubble_lay.insertWidget(1, hint)
+        self._hint_widget = hint
 
     # ------------------------------------------------------------- actions
     def _enable(self) -> None:

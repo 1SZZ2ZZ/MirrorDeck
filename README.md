@@ -13,13 +13,13 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.7.1.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.1/MirrorDeck-Setup-v1.7.1.exe) | 安装包，31.7 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Windows 10/11（免安装） | [`MirrorDeck-PC-v1.7.1.zip`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.1/MirrorDeck-PC-v1.7.1.zip) | 解压后双击 `MirrorDeck.exe` 即可用，40.8 MB，无需安装 |
-| Android 8.0+ | [`MirrorDeck-v1.7.1.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.1/MirrorDeck-v1.7.1.apk) | 手机端安装包，6.8 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.7.3.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.3/MirrorDeck-Setup-v1.7.3.exe) | 安装包，37.3 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Windows 10/11（免安装） | [`MirrorDeck-PC-v1.7.3.zip`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.3/MirrorDeck-PC-v1.7.3.zip) | 解压后双击 `MirrorDeck.exe` 即可用，51.6 MB，无需安装 |
+| Android 8.0+ | [`MirrorDeck-v1.7.3.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.3/MirrorDeck-v1.7.3.apk) | 手机端安装包，6.8 MB |
 
 免安装版也可以自己运行 `build_pc.bat` 生成 `dist\pc\MirrorDeck\`，整个目录拷走后双击 `MirrorDeck.exe`。
 
-> 两端版本号需一致（当前 **1.7.1**）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（本次发行 **1.7.3**，Android `versionCode 36`）。Android 端包名 `com.yingchuang.cast`。
 
 ![首页](docs/screenshots/10-home-window.png)
 
@@ -27,9 +27,32 @@
 | --- | --- |
 | ![配对](docs/screenshots/11-pair-window.png) | ![画质设置](docs/screenshots/12-settings-window.png) |
 
+![通知页](docs/screenshots/14-notifications.png)
+
 ---
 
 ## 更新日志
+
+### v1.7.3 — 文件传输页重做
+
+- **双栏文件管理器**：左侧电脑目录、右侧手机目录，中间是双向拖放入口和一条很淡的传输轨道；外部文件拖到页面任意位置即可发送。
+- **顶部状态条**：连接设备、通道类型和实时速率收在一行，不再用一块笨重的连接卡。
+- **选中后操作**：文件列表只在选中时浮出底部操作栏，发送/下载不再常驻；左右列表互斥选择。
+- **传输反馈**：右下角悬浮进度条显示方向、进度和速率；传输记录改成可折叠的简约卡片，发送/下载用不同方向标识，完成/失败用低饱和色。
+- **空状态**：电脑空目录、手机未连接、伴侣通道不支持浏览时，都有对应的轻量引导，不再显示生硬的禁用按钮。
+- **消息页空状态**：居中显示，USB/扫码按钮改成清晰的实心/描边组合；手机连上后自动刷新，不再压在“还没有连接设备”上。
+- **功能指南**：无边框深色卡片，按投屏/文件、手机控制、相机输入、消息同步分组，带权限标签和滚动列表。
+- **通知页**：导航新增「通知」，按参考项目 `NotificationsPage.qml` 做成独立页面：搜索、暂停弹窗、全部清除、应用图标、复制/选项/单条清除；首页通知卡加「查看全部」入口。
+- 伴侣通道继续兼容；手机目录浏览仍需要 ADB 数据线通道。
+- 版本 1.7.3（PC 与 Android 版本号对齐；Android `versionCode 36`，协议兼容）。
+
+### v1.7.2 — 手机当扬声器、手机本地播放
+
+- **手机作为扬声器**：把电脑系统声音通过伴侣通道实时送到手机扬声器（48 kHz PCM，20 ms 一块），不再只是灰色占位。
+- **在手机上播放**：投屏时手机自己的声音留在手机，不再压音量、也不再把这一路送到电脑；和「在此电脑上播放手机声音」互斥。
+- 两个开关会检查手机端能力，旧 APK 会明确提示升级；只换一端时不会静默失败。
+- 保留 1.7.1 的输入法接管、附近电脑实时校验、电脑托盘和无线剪贴板修复。
+- 版本 1.7.2（Android versionCode 35）。
 
 ### v1.7.1 — 通知面板重做，消息/照片补上加载态
 
@@ -715,8 +738,8 @@ build-apk.bat
 
 | 命令 | 作用 |
 | --- | --- |
-| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（99.8 MB）+ `dist\MirrorDeck-PC-v1.7.1.zip`（40.8 MB） |
-| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.7.1.exe`（31.7 MB） |
+| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（128.7 MB）+ `dist\MirrorDeck-PC-v1.7.3.zip`（51.6 MB） |
+| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.7.3.exe`（37.3 MB） |
 | `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传安装包、免安装包与 APK；加 `-DryRun` 只看计划不动远程 |
 
 发版前把版本号改在两处：`app/paths.py` 的 `VERSION` 与 `android/app/build.gradle.kts` 的 `versionName`，

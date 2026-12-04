@@ -103,7 +103,17 @@ def _draw(name: str, p: QPainter, color: str) -> None:
         p.drawPath(_svg_scaled(_HOME_SVG))
         return
 
-    if name == "next":
+    if name == "arrow_right":
+        _line(p, 4.6, 12.0, 19.4, 12.0)
+        _line(p, 14.2, 6.8, 19.4, 12.0)
+        _line(p, 14.2, 17.2, 19.4, 12.0)
+
+    elif name == "arrow_left":
+        _line(p, 19.4, 12.0, 4.6, 12.0)
+        _line(p, 9.8, 6.8, 4.6, 12.0)
+        _line(p, 9.8, 17.2, 4.6, 12.0)
+
+    elif name == "next":
         p.setBrush(QColor(color))
         p.setPen(Qt.NoPen)
         p.drawPolygon(QPolygonF([QPointF(7.4, 5.6), QPointF(15.2, 12.0), QPointF(7.4, 18.4)]))

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.Dialog
 import android.content.Intent
+import android.content.ContentUris
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -12,6 +13,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -23,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.IntentSenderRequest
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
@@ -63,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     private var currentKey = "home"
     private var lastPage = "home"
     private var pending: PairInfo? = null
+    private var validatingBeacon = false
 
     private val stateListener: (String, String, Boolean) -> Unit = { _, _, _ -> dispatchTick() }
     private val metricsListener: () -> Unit = { dispatchTick() }
@@ -108,6 +112,61 @@ class MainActivity : AppCompatActivity() {
         CastState.update("正在连接 ${info.pcName}…", "画面通常 1～2 秒后出现在电脑上", true)
         PhonePrefs.of(this).remember(info.host, info.port, info.pcName, info.code)
         if (PhonePrefs.of(this).floatWidget) FloatService.show(this)
+    }
+
+    private var deletePhotosIds: List<Long> = emptyList()
+    private var deletePhotosCallback: ((Int, String) -> Unit)? = null
+    private val deletePhotosLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val cb = deletePhotosCallback
+        val ids = deletePhotosIds
+        deletePhotosCallback = null
+        deletePhotosIds = emptyList()
+        if (result.resultCode != Activity.RESULT_OK) {
+            cb?.invoke(0, "cancelled")
+            return@registerForActivityResult
+        }
+        var left = 0
+        ids.forEach { id ->
+            val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+            val exists = runCatching {
+                contentResolver.query(uri, arrayOf(MediaStore.Images.Media._ID), null, null, null)
+                    ?.use { it.moveToFirst() } ?: false
+            }.getOrDefault(false)
+            if (exists) left++
+        }
+        cb?.invoke(ids.size - left, "")
+    }
+
+    /** 电脑端点删除时由 CastService 调进来；系统会弹一次删除确认。 */
+    fun requestDeletePhotos(ids: List<Long>, callback: (Int, String) -> Unit) {
+        if (ids.isEmpty()) {
+            callback(0, "")
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            var deleted = 0
+            ids.forEach { id ->
+                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                if (runCatching { contentResolver.delete(uri, null, null) }.getOrDefault(0) > 0) deleted++
+            }
+            callback(deleted, "")
+            return
+        }
+        deletePhotosIds = ids
+        deletePhotosCallback = callback
+        runCatching {
+            val uris = ids.map {
+                ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it)
+            }
+            val pending = MediaStore.createDeleteRequest(contentResolver, uris)
+            deletePhotosLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+        }.onFailure {
+            deletePhotosIds = emptyList()
+            deletePhotosCallback = null
+            callback(0, it.message ?: "无法打开系统删除确认")
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -361,23 +420,77 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun connectToBeacon(beacon: PcBeacon) {
-        // 电脑停在配对页时会随广播下发一个两分钟有效的令牌，点一下就能连；
-        // 没带令牌（说明电脑没停在配对页）就退回已配对过的凭据，或者提示去扫码。
-        if (beacon.open && beacon.token.isNotBlank()) {
-            askConfirm(PairInfo(beacon.host, beacon.port, beacon.token, beacon.name))
-            return
-        }
+        if (validatingBeacon) return
+        validatingBeacon = true
         val known = PhonePrefs.of(this).devices().firstOrNull { it.host == beacon.host }
-        if (known != null && known.code.isNotBlank()) {
-            askConfirm(toBeaconInfo(beacon, known.code))
-        } else {
-            toast("这台电脑还没准备好：在电脑端打开「配对」页，或直接扫码连接")
-        }
-    }
-
-    private fun toBeaconInfo(b: PcBeacon, code: String): PairInfo {
-        if (!b.verified) toast("连上后会校验配对信息，不对会提示")
-        return PairInfo(b.host, b.port, "", b.name, code)
+        CastState.update(
+            "正在校验 ${beacon.name}…",
+            "确认电脑还在线、当前配对是否仍然有效",
+            true,
+        )
+        Thread({
+            var info: PairInfo? = null
+            var error = ""
+            fun fail(text: String) {
+                if (error.isBlank()) error = text
+            }
+            try {
+                // 列表里的 token 可能是十几秒前广播出来的，先把名片重新要一遍。
+                val live = LanDiscovery.probe(beacon.host)
+                val fresh = live.beacon
+                if (live.denied) {
+                    fail("这台电脑拒绝了当前请求，请刷新列表后再试")
+                } else if (fresh != null && beacon.id.isNotBlank() &&
+                    fresh.id.isNotBlank() && fresh.id != beacon.id
+                ) {
+                    fail("这个地址现在对应的是另一台电脑，请刷新附近的电脑列表")
+                } else if (fresh != null && fresh.open && fresh.token.isNotBlank()) {
+                    // 使用刚刚拿到的 token，不用 Beacon 缓存里的旧 token。
+                    info = PairInfo(
+                        beacon.host,
+                        fresh.port,
+                        fresh.token,
+                        fresh.name.ifBlank { beacon.name },
+                    )
+                } else {
+                    val code = known?.code.orEmpty()
+                    if (code.isBlank()) {
+                        fail("电脑没有处于可一键连接状态，请在电脑端打开「配对」页，或重新扫码")
+                    } else {
+                        // 有历史配对码也必须现场验证；码已经轮换就直接拒绝，不拿缓存硬连。
+                        val checked = LanDiscovery.probe(beacon.host, code)
+                        val checkedBeacon = checked.beacon
+                        when {
+                            checked.denied -> fail("这台电脑的配对码已经失效，请重新扫码或输入新的配对码")
+                            checkedBeacon == null -> fail("电脑没有实时响应，无法确认配对是否有效")
+                            beacon.id.isNotBlank() && checkedBeacon.id.isNotBlank() &&
+                                checkedBeacon.id != beacon.id ->
+                                fail("这个地址现在对应的是另一台电脑，请刷新附近的电脑列表")
+                            else -> info = PairInfo(
+                                beacon.host,
+                                checkedBeacon.port,
+                                "",
+                                checkedBeacon.name.ifBlank { beacon.name },
+                                code,
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                fail("校验失败：${e.message ?: "网络异常"}")
+            }
+            runOnUiThread {
+                validatingBeacon = false
+                val ready = info
+                if (ready != null) {
+                    askConfirm(ready)
+                } else {
+                    val text = error.ifBlank { "无法连接这台电脑，请刷新列表后重试" }
+                    CastState.update("无法连接 ${beacon.name}", text, false)
+                    toast(text)
+                }
+            }
+        }, "pair-live-check").start()
     }
 
     fun askConfirm(info: PairInfo) {

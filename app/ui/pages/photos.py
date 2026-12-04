@@ -6,11 +6,12 @@ import shutil
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QImageReader, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QImageReader, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -27,7 +28,7 @@ from ...core import tools
 from ...paths import appdata_dir, default_transfer_dir, human_size
 from ...settings import CFG
 from .. import icons
-from ..theme import ACCENT, BG, BORDER, BORDER2, ELEV, ELEV2, HOVER, TEXT, TEXT2, TEXT3
+from ..theme import ACCENT, BG, BORDER, BORDER2, CARD, ELEV, ELEV2, ERR, HOVER, TEXT, TEXT2, TEXT3
 from ..widgets import EmptyState, IconButton
 from .common import LoadingOverlay, mute
 
@@ -450,6 +451,143 @@ class PreviewDialog(QDialog):
         lay.addWidget(frame)
 
 
+class DeletePhotosDialog(QDialog):
+    """删除照片的深色确认框，别再落回系统那个灰白色 MessageBox。"""
+
+    def __init__(self, parent, count: int):
+        super().__init__(parent)
+        self.setWindowTitle("删除照片")
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setModal(True)
+        self.setFixedWidth(500)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 18, 18, 18)
+
+        shell = QFrame()
+        shell.setObjectName("DeleteShell")
+        shell.setStyleSheet(
+            f"QFrame#DeleteShell {{ background: {CARD}; border: 1px solid #3A2C2A;"
+            " border-radius: 16px; }}"
+        )
+        shadow = QGraphicsDropShadowEffect(shell)
+        shadow.setBlurRadius(54)
+        shadow.setOffset(0, 18)
+        shadow.setColor(QColor(0, 0, 0, 170))
+        shell.setGraphicsEffect(shadow)
+        outer.addWidget(shell)
+
+        lay = QVBoxLayout(shell)
+        lay.setContentsMargins(24, 22, 22, 20)
+        lay.setSpacing(0)
+
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        badge = QFrame()
+        badge.setFixedSize(40, 40)
+        badge.setStyleSheet(
+            "QFrame { background: #2A1B1A; border: 1px solid #4A2C29; border-radius: 11px; }"
+        )
+        bl = QVBoxLayout(badge)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bi = QLabel()
+        bi.setPixmap(icons.pixmap("trash", 19, ERR))
+        bi.setAlignment(Qt.AlignCenter)
+        bl.addWidget(bi)
+        head.addWidget(badge, 0, Qt.AlignVCenter)
+
+        tcol = QVBoxLayout()
+        tcol.setSpacing(3)
+        title = QLabel("删除照片")
+        tf = QFont("Microsoft YaHei UI")
+        tf.setPixelSize(16)
+        tf.setWeight(QFont.DemiBold)
+        title.setFont(tf)
+        title.setStyleSheet(f"QLabel {{ color: {TEXT}; background: transparent; }}")
+        tcol.addWidget(title)
+        sub = QLabel("手机相册中的照片会被直接移除")
+        sub.setStyleSheet(f"QLabel {{ color: {TEXT3}; font-size: 11.5px; background: transparent; }}")
+        tcol.addWidget(sub)
+        head.addLayout(tcol, 1)
+
+        close = QPushButton()
+        close.setFixedSize(26, 26)
+        close.setIcon(icons.icon("close", 13, TEXT3))
+        close.setCursor(Qt.PointingHandCursor)
+        close.setStyleSheet(
+            "QPushButton { background: transparent; border: none; border-radius: 7px; }"
+            "QPushButton:hover { background: rgba(255,255,255,0.08); }"
+        )
+        close.clicked.connect(self.reject)
+        head.addWidget(close, 0, Qt.AlignTop)
+        lay.addLayout(head)
+
+        lay.addSpacing(20)
+        msg = QLabel(
+            f"确定删除手机上的 <span style='color:{ERR}; font-weight:600;'>{count} 张照片</span>？"
+        )
+        msg.setTextFormat(Qt.RichText)
+        msg.setWordWrap(True)
+        msg.setStyleSheet(
+            f"QLabel {{ color: {TEXT}; font-size: 14px; background: transparent; }}"
+        )
+        lay.addWidget(msg)
+
+        lay.addSpacing(12)
+        warn_row = QHBoxLayout()
+        warn_row.setSpacing(8)
+        dot = QLabel()
+        dot.setFixedSize(6, 6)
+        dot.setStyleSheet(f"background: {ERR}; border-radius: 3px;")
+        warn_row.addWidget(dot, 0, Qt.AlignTop)
+        warn = QLabel("删除后无法恢复，请确认这些照片已经备份。")
+        warn.setWordWrap(True)
+        warn.setStyleSheet(f"QLabel {{ color: {TEXT3}; font-size: 12px; background: transparent; }}")
+        warn_row.addWidget(warn, 1)
+        lay.addLayout(warn_row)
+
+        lay.addSpacing(22)
+        btns = QHBoxLayout()
+        btns.setSpacing(10)
+        btns.addStretch(1)
+
+        cancel = QPushButton("取消")
+        cancel.setCursor(Qt.PointingHandCursor)
+        cancel.setFixedSize(104, 36)
+        cancel.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {TEXT2};"
+            f" border: 1px solid {BORDER2}; border-radius: 10px; font-size: 12.5px; }}"
+            f"QPushButton:hover {{ background: {HOVER}; color: {TEXT}; border-color: #46515F; }}"
+        )
+        cancel.clicked.connect(self.reject)
+        btns.addWidget(cancel)
+
+        ok = QPushButton("删除")
+        ok.setCursor(Qt.PointingHandCursor)
+        ok.setFixedSize(116, 36)
+        ok.setStyleSheet(
+            f"QPushButton {{ background: {ERR}; color: #1B0F0E; border: none;"
+            " border-radius: 10px; font-size: 12.5px; font-weight: 600; }"
+            "QPushButton:hover { background: #F07A74; }"
+            "QPushButton:pressed { background: #D2504C; }"
+        )
+        ok.clicked.connect(self.accept)
+        btns.addWidget(ok)
+        lay.addLayout(btns)
+
+        cancel.setDefault(True)
+        cancel.setFocus()
+        ok.setDefault(False)
+        ok.setAutoDefault(False)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter):
+            self.reject()
+            return
+        super().keyPressEvent(event)
+
+
 class PhotosPage(QWidget):
     def __init__(self, app, parent=None):
         super().__init__(parent)
@@ -462,6 +600,7 @@ class PhotosPage(QWidget):
         self.current_album = "全部照片"
         self.select_mode = False
         self.loader: PhotoLoader | None = None
+        self._deleting: list[PhotoItem] = []
         self._cols = 0
         self._grid_items: list[PhotoItem] = []
         self._cell = 164
@@ -483,6 +622,11 @@ class PhotosPage(QWidget):
             f" border-radius: 16px; padding: 0 14px; color: {TEXT2}; font-size: 12px; }}"
             f"QPushButton#PageBtn:hover {{ background: {HOVER}; border-color: {BORDER2}; color: {TEXT}; }}"
             f"QPushButton#PageBtn:pressed {{ background: {ELEV}; }}"
+            f"QPushButton#DangerBtn {{ background: {ELEV2}; border: 1px solid {BORDER};"
+            f" border-radius: 16px; padding: 0 14px; color: #E5625E; font-size: 12px; }}"
+            f"QPushButton#DangerBtn:hover {{ background: #38211F; border-color: #6E3A36; color: #F07A74; }}"
+            f"QPushButton#DangerBtn:pressed {{ background: #2A1B19; }}"
+            f"QPushButton#DangerBtn:disabled {{ color: #6B514C; border-color: {BORDER}; }}"
             f"QPushButton#Primary {{ background: {ACCENT}; border: none; border-radius: 16px;"
             " padding: 0 16px; color: #1C1305; font-size: 12px; font-weight: 600; }"
             f"QPushButton#Primary:hover {{ background: #EFB268; }}"
@@ -621,6 +765,13 @@ class PhotosPage(QWidget):
         self.btn_all.clicked.connect(self.toggle_all)
         sb.addWidget(self.btn_all)
         sb.addStretch(1)
+        self.btn_delete = QPushButton("删除")
+        self.btn_delete.setObjectName("DangerBtn")
+        self.btn_delete.setFixedHeight(32)
+        self.btn_delete.setIcon(icons.icon("trash", 14, "#E5625E"))
+        self.btn_delete.setCursor(Qt.PointingHandCursor)
+        self.btn_delete.clicked.connect(self.delete_selected)
+        sb.addWidget(self.btn_delete)
         self.btn_copy = QPushButton("复制路径")
         self.btn_copy.setObjectName("PageBtn")
         self.btn_copy.setFixedHeight(32)
@@ -1088,6 +1239,7 @@ class PhotosPage(QWidget):
         self.sel_title.setText(f"已选 {len(self.selected)} 项")
         total = len(self._visible_items())
         self.btn_all.setText("取消全选" if total and len(self.selected) == total else "全选")
+        self.btn_delete.setEnabled(bool(self.selected) and not self._deleting)
         self.btn_copy.setEnabled(bool(self.selected))
 
     def _refresh_tile_chrome(self) -> None:
@@ -1106,6 +1258,63 @@ class PhotosPage(QWidget):
             self.app.toast("所选照片还没有缓存到本地", "warn")
             return
         self.app.copy_text("\n".join(paths), f"已复制 {len(paths)} 个路径")
+
+    def delete_selected(self) -> None:
+        if self._deleting:
+            return
+        if not self.selected:
+            self.app.toast("先选中照片再删除", "warn")
+            return
+        chosen = [self.tiles[t].item for t in self.selected if t in self.tiles]
+        if not chosen:
+            return
+        dlg = DeletePhotosDialog(self, len(chosen))
+        if dlg.exec() != QDialog.Accepted:
+            return
+        src = self.app.media_source()
+        if src is None:
+            self.app.toast("设备未连接", "err")
+            return
+        self._deleting = chosen
+        self._update_select_ui()
+        self.progress.setText(f"正在删除 {len(chosen)} 张…")
+        self.app.async_call(
+            lambda: src.delete_media(chosen),
+            self._delete_done,
+            self._delete_fail,
+        )
+
+    def _delete_done(self, result) -> None:
+        deleted_ids, err = result
+        self._deleting = []
+        self.progress.setText("")
+        if deleted_ids:
+            gone = set(deleted_ids)
+            self.items = [it for it in self.items if it.id not in gone]
+            self.selected -= gone
+            self._rebuild_albums()
+            self._render_grid()
+            if not self.selected:
+                self.select_mode = False
+            if not self._visible_items():
+                self._show_empty("照片已删除", "这个相册里没有照片了。")
+            self._update_select_ui()
+            if err:
+                self.app.toast(f"已删除 {len(deleted_ids)} 张，部分失败：{err}", "warn")
+            else:
+                self.app.toast(f"已删除 {len(deleted_ids)} 张", "ok")
+        else:
+            self._update_select_ui()
+            if err in ("cancelled", "已取消删除"):
+                self.app.toast("已取消删除", "warn")
+            else:
+                self.app.toast(f"删除失败：{err or '手机没有删除任何照片'}", "err")
+
+    def _delete_fail(self, message: str) -> None:
+        self._deleting = []
+        self.progress.setText("")
+        self._update_select_ui()
+        self.app.toast(f"删除失败：{message}", "err")
 
     @staticmethod
     def _folder_name() -> str:

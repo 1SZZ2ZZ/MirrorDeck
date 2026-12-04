@@ -112,6 +112,21 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- 电脑输入：用户手动启用并选中后，当前输入框的文字由电脑提交 -->
+        <service
+            android:name=".MirrorImeService"
+            android:exported="true"
+            android:label="@string/ime_name"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/ime_method" />
+        </service>
+
+
         <!-- 读取手机视频的播放进度/暂停/跳转，需要用户在系统里授予「通知使用权」 -->
         <service
             android:name=".MediaListenerService"

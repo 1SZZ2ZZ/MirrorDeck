@@ -2,7 +2,8 @@
 
 帧格式（大端）：
     [1B type][4B length][payload]
-    type 1 = JSON 文本，2 = 视频帧（Annex-B），3 = 音频帧（ADTS/AAC）
+    type 1 = JSON 文本，2 = 视频帧（Annex-B），3 = 音频帧（ADTS/AAC），
+    6 = 电脑声音 PCM（48 kHz / 16-bit / 立体声，20 ms 一块）
 
 另外在同网段广播一个 UDP 发现端口：手机只知道 6 位配对码时，
 先广播 {"t":"mirror-probe","code":...}，谁认这个码谁回自己的地址。
@@ -24,6 +25,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QStandardPaths, QTimer, Signal
 
+from ..paths import VERSION
+
 T_JSON = 1
 T_VIDEO = 2
 T_AUDIO = 3
@@ -31,6 +34,8 @@ T_AUDIO = 3
 T_FILE = 4
 # 图片块：payload = 4B rid + 数据（相册取图走这条，不占视频通道）
 T_IMAGE = 5
+# 电脑 → 手机：系统声音 PCM，手机 AudioTrack 直接播放
+T_PC_AUDIO = 6
 FILE_CHUNK = 64 * 1024
 
 HANDSHAKE_TIMEOUT = 20.0
@@ -55,6 +60,7 @@ def _err_text(code: str) -> str:
     return {
         "no-sms-permission": "手机没给短信权限。到「设置 → 应用 → MirrorDeck → 权限」里允许短信，再重试",
         "no-media-permission": "手机没给照片权限。到「设置 → 应用 → MirrorDeck → 权限」里允许照片",
+        "app-not-open": "手机上的 MirrorDeck 不在前台，先打开手机 App 再删除",
         "not-found": "手机上找不到这张照片",
         "busy": "手机正在忙，稍等一下再试",
     }.get(str(code), str(code))
@@ -81,6 +87,8 @@ class ClientInfo:
     codec: str = "h264"
     android: str = ""
     app_ver: str = ""
+    # 手机端能力，逗号分隔；pc-audio 表示能接「手机作为扬声器」
+    caps: str = ""
     address: str = ""
     connected_at: float = field(default_factory=time.time)
     # 手机端只是后台待命（没在投屏）：连接可以用来发手机控制，但绝不能
@@ -100,6 +108,9 @@ class PairServer(QObject):
     log = Signal(str)
     stats = Signal(int, int)  # fps, kbps
     file_received = Signal(str)  # 手机发来的文件保存路径
+    # 文件传输进度：文件名、已完成字节、总字节、方向（up=电脑→手机，down=手机→电脑）
+    file_progress = Signal(str, int, int, str)
+    file_finished = Signal(str, bool, str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -484,6 +495,7 @@ class PairServer(QObject):
             codec=str(msg.get("codec", "h264")),
             android=str(msg.get("android", "")),
             app_ver=str(msg.get("ver", "")),
+            caps=str(msg.get("cap", "")),
             address=addr[0],
             idle=bool(msg.get("idle")),
         )
@@ -586,7 +598,7 @@ class PairServer(QObject):
             ver = self.info.app_ver or "1.4.x"
             raise TimeoutError(
                 f"手机没有回应（手机端 App 版本 {ver}）。短信、照片需要手机端 1.5.0 以上，"
-                f"请安装 dist\\MirrorDeck-v1.5.1.apk 后重新连接"
+                f"请安装 dist\\MirrorDeck-v{VERSION}.apk 后重新连接"
             ) from None
         msg = box.get("msg") or {}
         err = msg.get("err")
@@ -758,9 +770,11 @@ class PairServer(QObject):
                 self._file_bytes = 0
                 self._file_total = total
                 self.log.emit(f"正在接收「{target.name}」（{total / 1024 / 1024:.1f} MB）")
+                self.file_progress.emit(target.name, 0, total, "down")
             except OSError as exc:
                 self._file_out = None
                 self.log.emit(f"无法保存文件：{exc}")
+                self.file_finished.emit(safe, False, f"无法保存文件：{exc}", "down")
         elif sub == 1:
             out = self._file_out
             if out is None:
@@ -768,17 +782,23 @@ class PairServer(QObject):
             try:
                 out.write(payload[1:])
                 self._file_bytes += len(payload) - 1
+                self.file_progress.emit(self._file_name, self._file_bytes, self._file_total, "down")
             except OSError as exc:
                 self.log.emit(f"写文件失败：{exc}")
+                name = self._file_name
                 self._close_file(emit=False)
+                self.file_finished.emit(name, False, f"写文件失败：{exc}", "down")
         elif sub == 2:
             path = self._file_path
             name = self._file_name
             size = self._file_bytes
+            total = self._file_total
             self._close_file(emit=False)
             if path is not None:
                 self.log.emit(f"已收到「{name}」（{size / 1024 / 1024:.1f} MB）· {path}")
+                self.file_progress.emit(name, size, max(total, size), "down")
                 self.file_received.emit(str(path))
+                self.file_finished.emit(name, True, str(path), "down")
 
     def _close_file(self, emit: bool) -> None:
         out, self._file_out = self._file_out, None
@@ -801,15 +821,18 @@ class PairServer(QObject):
 
     def _send_file_worker(self, path: str) -> None:
         conn = self._conn
+        name = os.path.basename(path)
         if conn is None:
+            self.file_finished.emit(name, False, "连接已断开", "up")
             return
         try:
-            name = os.path.basename(path)
             size = os.path.getsize(path)
             raw = name.encode("utf-8")
             head = bytes([0]) + struct.pack(">H", len(raw)) + raw + struct.pack(">Q", size)
             if not self._send(conn, T_FILE, head):
+                self.file_finished.emit(name, False, "连接已断开", "up")
                 return
+            self.file_progress.emit(name, 0, size, "up")
             sent = 0
             with open(path, "rb") as fh:
                 while True:
@@ -817,12 +840,19 @@ class PairServer(QObject):
                     if not chunk:
                         break
                     if not self._send(conn, T_FILE, b"\x01" + chunk):
+                        self.file_finished.emit(name, False, "发送中断", "up")
                         return
                     sent += len(chunk)
-            self._send(conn, T_FILE, b"\x02")
+                    self.file_progress.emit(name, sent, size, "up")
+            if not self._send(conn, T_FILE, b"\x02"):
+                self.file_finished.emit(name, False, "发送中断", "up")
+                return
+            self.file_progress.emit(name, size, size, "up")
             self.log.emit(f"已发送「{name}」到手机（{sent / 1024 / 1024:.1f} MB）")
+            self.file_finished.emit(name, True, "", "up")
         except OSError as exc:
             self.log.emit(f"发送文件失败：{exc}")
+            self.file_finished.emit(name, False, str(exc), "up")
 
     # ------------------------------------------------------------- deliver
     def _drain(self) -> None:
@@ -857,6 +887,14 @@ class PairServer(QObject):
 
     def send_clipboard(self, text: str) -> None:
         self.send_json({"t": "clip", "text": text[:100000]})
+
+    def send_pc_audio(self, pcm: bytes) -> bool:
+        """电脑声音 PCM → 手机扬声器；失败返回 False，让上层停掉采集。"""
+        return self._send(self._conn, T_PC_AUDIO, pcm)
+
+    def set_phone_audio_local(self, on: bool) -> bool:
+        """手机自己的声音留在手机扬声器（true）或回到采集/静音（false）。"""
+        return self.send_json({"t": "phone-audio", "on": bool(on)})
 
     def send_config(self, hd: dict) -> None:
         self.send_json({"t": "config", **hd})

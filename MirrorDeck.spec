@@ -65,7 +65,6 @@ excludes = [
     "xml",
     "sqlite3",
     "multiprocessing",
-    "numpy",
     "setuptools",
     "pip",
 ]
@@ -75,7 +74,7 @@ a = Analysis(
     pathex=[str(ROOT)],
     binaries=[],
     datas=datas + winrt_data,
-    hiddenimports=["qrcode", "qrcode.constants"] + winrt_mods,
+    hiddenimports=["qrcode", "qrcode.constants", "soundcard", "numpy"] + winrt_mods,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

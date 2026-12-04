@@ -29,6 +29,9 @@ class AdbMedia:
     def pull_media(self, item: PhotoItem, cache: Path) -> Path | None:
         return self.adb.pull_media(self.serial, item, cache)
 
+    def delete_media(self, items: list[PhotoItem]) -> tuple[list[str], str]:
+        return self.adb.delete_media(self.serial, [it.id for it in items])
+
 
 class CompanionMedia:
     """扫码通道：命令发给手机 App，图片按 id 单独取。"""
@@ -82,3 +85,22 @@ class CompanionMedia:
             return None
         item.local = str(path)
         return path
+
+    def delete_media(self, items: list[PhotoItem]) -> tuple[list[str], str]:
+        ids = [it.id for it in items if it.id]
+        if not ids:
+            return [], "没有可删除的照片"
+        try:
+            msg = self.server.request("photo-delete", 30.0, ids=ids)
+        except Exception as exc:  # noqa: BLE001
+            return [], str(exc)
+        deleted = int(msg.get("deleted") or 0)
+        err = str(msg.get("err") or "")
+        if err == "cancelled":
+            err = "已取消删除"
+        # 手机只回报数量；只有全部删掉才从本地网格移除，避免误删一半却清空。
+        if deleted >= len(ids):
+            return ids, ""
+        if not err and deleted > 0:
+            err = f"手机只删除了 {deleted} 张"
+        return [], err

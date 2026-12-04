@@ -6,7 +6,18 @@ import os
 import time
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QTextCursor
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QGuiApplication,
+    QInputMethodEvent,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -71,6 +82,64 @@ def _panel_button(text: str, obj: str, cb) -> QPushButton:
     b.setCursor(Qt.PointingHandCursor)
     b.clicked.connect(cb)
     return b
+
+
+class _RemoteLineEdit(QLineEdit):
+    """把本地文本的增删拆成“插入 / 删除”事件，交给手机端增量写入。
+
+    不用把整段文本反复 setText：那样手机端只能全选覆盖，光标和已有内容都会被破坏。
+    """
+
+    delta = Signal(str, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._last = ""
+        self._muted = False
+        self._mute_delta = False
+        self.textChanged.connect(self._emit_delta)
+
+    def inputMethodEvent(self, event) -> None:
+        # 输入法事件里只把“已上屏”的 commitString 同步过去；
+        # 拼音候选阶段的 preedit 不能发，否则手机会先收到一串拼音字母。
+        commit = event.commitString() if isinstance(event, QInputMethodEvent) else ""
+        self._mute_delta = True
+        try:
+            super().inputMethodEvent(event)
+        finally:
+            self._mute_delta = False
+        if commit:
+            self._emit_delta()
+
+    def reset_text(self) -> None:
+        self._muted = True
+        self.clear()
+        self._last = ""
+        self._muted = False
+
+    def _emit_delta(self) -> None:
+        if self._muted or self._mute_delta:
+            return
+        new = self.text()
+        old = self._last
+        prefix = 0
+        limit = min(len(old), len(new))
+        while prefix < limit and old[prefix] == new[prefix]:
+            prefix += 1
+        suffix = 0
+        while (
+            suffix < len(old) - prefix
+            and suffix < len(new) - prefix
+            and old[len(old) - 1 - suffix] == new[len(new) - 1 - suffix]
+        ):
+            suffix += 1
+        removed = len(old) - prefix - suffix
+        inserted = new[prefix:len(new) - suffix if suffix else len(new)]
+        self._last = new
+        if removed > 0:
+            self.delta.emit("delete", str(removed))
+        if inserted:
+            self.delta.emit("text", inserted)
 
 
 # ---------------------------------------------------------------- 看板零件
@@ -599,6 +668,8 @@ class _StagePanel(QWidget):
 
 
 class CastPage(QWidget):
+    notificationsChanged = Signal()
+
     def __init__(self, app, parent=None):
         super().__init__(parent)
         self.app = app
@@ -645,6 +716,10 @@ class CastPage(QWidget):
         self._clean_ui = False
         self._cinema = False
         self._connected = False
+        # 电脑输入：IME 是否已接管；mode 决定输入框里的占位提示
+        self._ime_ready = False
+        self._ime_mode = "fallback"
+        self._ime_retry_pending = False
 
 
         # 连接成功后的状态面板：主页面不放画面，画面在独立窗口里
@@ -698,6 +773,7 @@ class CastPage(QWidget):
         self.btn_wm = self._bar_button("text", "水印", self.app.toggle_watermark)
         self.btn_clean = self._bar_button("eye_off", "隐藏悬浮控件 (Ctrl+H)", self.app.toggle_clean_ui)
         for b in (self.btn_shot, self.btn_rec, self.btn_wm, self.btn_clean):
+            b.setParent(bar)
             b.hide()
 
         self.btn_more = self._bar_button("more", "更多", self._show_bar_menu)
@@ -767,6 +843,11 @@ class CastPage(QWidget):
             self._build_keys_card(),
             self._build_timeline_card(),
         ]
+        # 这些卡片没有进布局，如果不给父控件，Qt 会把它们当成顶层窗口；
+        # 其中任何一个子控件被 show() 时，Windows 上就可能闪出一个空白窗口。
+        for _card in self._legacy_cards:
+            _card.setParent(self)
+            _card.hide()
 
         right.addWidget(self._build_phone_card())
         right.addLayout(self._build_camera_row())
@@ -915,6 +996,7 @@ class CastPage(QWidget):
 
         # 兼容旧逻辑：这两处 refresh 会写，但不再占版面
         self.q_hint = _mute("")
+        self.q_hint.setParent(self)
         self.q_hint.hide()
         return card
 
@@ -956,6 +1038,19 @@ class CastPage(QWidget):
         self.notif_count = _mute("", 11)
         head.addWidget(self.notif_count)
         head.addStretch(1)
+
+        self.btn_notif_page = QPushButton("查看全部")
+        self.btn_notif_page.setCursor(Qt.PointingHandCursor)
+        self.btn_notif_page.setIcon(icons.icon("chevron", 12, TEXT3))
+        self.btn_notif_page.setIconSize(QSize(12, 12))
+        self.btn_notif_page.setToolTip("打开通知页")
+        self.btn_notif_page.clicked.connect(lambda: self.app.set_page("notif"))
+        self.btn_notif_page.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none; color: {TEXT3};"
+            f" font-size: 11px; padding: 0 2px; }}"
+            f"QPushButton:hover {{ color: {TEXT}; }}"
+        )
+        head.addWidget(self.btn_notif_page)
 
         self.btn_pause = QPushButton("暂停弹窗")
         self.btn_pause.setCursor(Qt.PointingHandCursor)
@@ -1013,6 +1108,7 @@ class CastPage(QWidget):
 
         card.setMinimumHeight(96)
         self._notifs: list[dict] = []
+        self._all_notifs: list[dict] = []
         self._notif_rows: list[_NotifRow] = []
         self._notif_sig: list[tuple] = []
         # 本地点过 ✕ 的那几条：USB 通道没法真的清掉手机通知，
@@ -1045,9 +1141,10 @@ class CastPage(QWidget):
         self._take_icon(item["pkg"], msg.get("icon"))
         self._remember_notif(item)
         self._notif_hidden.discard(key)
-        self._notifs = [n for n in self._notifs if n["key"] != key]
-        self._notifs.insert(0, item)
-        del self._notifs[5:]
+        self._all_notifs = [n for n in self._all_notifs if n["key"] != key]
+        self._all_notifs.insert(0, item)
+        del self._all_notifs[60:]
+        self._notifs = [n for n in self._all_notifs if n["key"] not in self._notif_hidden][:5]
         self._notif_sig = []
         self._render_notifs()
 
@@ -1060,20 +1157,24 @@ class CastPage(QWidget):
         alive = {n["key"] for n in clean}
         # 手机上真的没了，就把它从"我点过 ✕"里忘掉，下次同 key 再来还能显示
         self._notif_hidden &= alive
-        shown = [n for n in clean if n["key"] not in self._notif_hidden][:5]
-        sig = [(n["key"], n.get("title", ""), n.get("text", "")) for n in shown]
+        self._all_notifs = clean[:60]
+        visible = [n for n in self._all_notifs if n["key"] not in self._notif_hidden]
+        shown = visible[:5]
+        sig = [(n["key"], n.get("title", ""), n.get("text", "")) for n in visible]
         if sig == self._notif_sig:
             return
         self._notif_sig = sig
         self._notifs = shown
-        for n in shown:
+        for n in visible:
             self._remember_notif(n)
         self._render_notifs()
 
     def remove_notification(self, key: str) -> None:
+        before_all = len(self._all_notifs)
         before = len(self._notifs)
+        self._all_notifs = [n for n in self._all_notifs if n["key"] != key]
         self._notifs = [n for n in self._notifs if n["key"] != key]
-        if len(self._notifs) != before:
+        if len(self._all_notifs) != before_all or len(self._notifs) != before:
             self._notif_sig = []
             self._render_notifs()
 
@@ -1117,6 +1218,9 @@ class CastPage(QWidget):
             CFG.notify_rules.pop("", None)
         CFG.save()
         if rule == "hidden":
+            self._all_notifs = [
+                n for n in self._all_notifs if str(n.get("pkg") or "") != pkg
+            ]
             self._notifs = [n for n in self._notifs if str(n.get("pkg") or "") != pkg]
             self._notif_history = [
                 n for n in getattr(self, "_notif_history", []) if str(n.get("pkg") or "") != pkg
@@ -1124,6 +1228,7 @@ class CastPage(QWidget):
             self._notif_sig = []
             self._render_notifs()
             self._sync_history_button()
+        self.notificationsChanged.emit()
 
     def _copy_notif(self, item: dict, mode: str = "all") -> None:
         title = str(item.get("title") or "").strip()
@@ -1208,6 +1313,8 @@ class CastPage(QWidget):
                         row.set_icon(icon, "")
             if not any(isinstance(r, _NotifRow) for r in self._notif_rows):
                 self._render_notifs()
+            else:
+                self.notificationsChanged.emit()
 
     def _ensure_icons(self, pkgs) -> None:
         if getattr(self.app, "engine", "") != "adb":
@@ -1228,6 +1335,9 @@ class CastPage(QWidget):
 
     def _render_notifs(self) -> None:
         for row in self._notif_rows:
+            # 先 hide 再断开父子：直接 setParent(None) 会把一个还可见的子控件
+            # 短暂变成顶层窗口，Windows 上就是一闪而过的白框。
+            row.hide()
             row.setParent(None)
             row.deleteLater()
         self._notif_rows = []
@@ -1247,8 +1357,9 @@ class CastPage(QWidget):
         self.notif_empty.setVisible(n == 0)
         self.notif_host.setVisible(n > 0)
         self.btn_clear_notifs.setVisible(n > 0)
-        if self._notifs:
-            self._ensure_icons([str(it.get("pkg") or "") for it in self._notifs])
+        if self._all_notifs:
+            self._ensure_icons([str(it.get("pkg") or "") for it in self._all_notifs])
+        self.notificationsChanged.emit()
 
     def _dismiss_notif(self, key: str) -> None:
         self._notif_hidden.add(key)
@@ -1258,15 +1369,20 @@ class CastPage(QWidget):
             hook(key)
 
     def _clear_notifs(self) -> None:
-        if not self._notifs:
+        if not self._all_notifs and not self._notifs:
             return
-        self._notif_hidden |= {n["key"] for n in self._notifs}
+        self._notif_hidden |= {n["key"] for n in self._all_notifs}
+        self._all_notifs = []
         self._notifs = []
         self._notif_sig = []
         self._render_notifs()
         hook = getattr(self.app, "dismiss_all_notifications", None)
         if hook:
             hook()
+
+    def all_notifications(self) -> list[dict]:
+        """通知页用的完整快照；首页卡片仍只展示最新 5 条。"""
+        return [n for n in self._all_notifs if n["key"] not in self._notif_hidden]
 
     def _open_log_file(self) -> None:
         from ...core import tools
@@ -1727,9 +1843,11 @@ class CastPage(QWidget):
 
         card.body.addWidget(HLine())
 
-        self.row_speaker = SwitchRow("speaker", "手机作为扬声器", False, lock="需要手机端")
-        self.row_play_phone = SwitchRow("music", "在手机上播放", False, lock="需要手机端")
+        self.row_speaker = SwitchRow("speaker", "手机作为扬声器", False)
+        self.row_play_phone = SwitchRow("music", "在手机上播放", False)
         self.row_play_pc = SwitchRow("volume", "在此电脑上播放手机声音", CFG.perm("audio"))
+        self.row_speaker.switch.toggled.connect(self.app.set_phone_speaker)
+        self.row_play_phone.switch.toggled.connect(self.app.set_phone_audio_local)
         self.row_play_pc.switch.toggled.connect(self.app.set_audio_permission)
         card.body.addWidget(self.row_speaker)
         card.body.addWidget(self.row_play_phone)
@@ -1884,76 +2002,262 @@ class CastPage(QWidget):
 
     # ---- 在手机上输入
     def _build_type_card(self) -> QFrame:
-        card = _DashCard(pad=(16, 14, 16, 12), spacing=8)
+        card = _DashCard(pad=(14, 12, 14, 12), spacing=8)
+
         head = QHBoxLayout()
-        head.setSpacing(8)
-        ic = QLabel()
-        ic.setPixmap(icons.pixmap("keyboard", 15, TEXT2))
-        head.addWidget(ic)
+        head.setSpacing(9)
+        badge = QFrame()
+        badge.setFixedSize(34, 34)
+        badge.setStyleSheet(
+            "QFrame { background: #2B2418; border: 1px solid #443725; border-radius: 10px; }"
+        )
+        bl = QVBoxLayout(badge)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bi = QLabel()
+        bi.setPixmap(icons.pixmap("keyboard", 18, ACCENT))
+        bi.setAlignment(Qt.AlignCenter)
+        bl.addWidget(bi)
+        head.addWidget(badge, 0, Qt.AlignTop)
+
+        tcol = QVBoxLayout()
+        tcol.setSpacing(1)
         t = QLabel("在手机上输入")
-        t.setStyleSheet(f"color: {TEXT}; font-size: 12.5px;")
-        head.addWidget(t)
-        head.addStretch(1)
+        t.setStyleSheet(f"color: {TEXT}; font-size: 12.5px; font-weight: 600;")
+        tcol.addWidget(t)
+        self.type_sub = QLabel("先在手机上点一下文本框，然后输入")
+        self.type_sub.setStyleSheet(f"color: {TEXT3}; font-size: 10.5px;")
+        self.type_sub.hide()
+        tcol.addWidget(self.type_sub)
+        head.addLayout(tcol, 1)
+
         self.btn_type = QPushButton("开始")
         self.btn_type.setCursor(Qt.PointingHandCursor)
         self.btn_type.setFixedHeight(26)
-        self.btn_type.setStyleSheet(
-            f"QPushButton {{ background: {ACCENT_SOFT}; border: none; border-radius: 13px;"
-            f" color: {ACCENT}; font-size: 11.5px; font-weight: 600; padding: 0 14px; }}"
-            f"QPushButton:hover {{ background: #4A3A24; }}"
-        )
         self.btn_type.clicked.connect(self._toggle_type_box)
-        head.addWidget(self.btn_type)
+        self._style_type_button(False)
+        head.addWidget(self.btn_type, 0, Qt.AlignTop)
         card.body.addLayout(head)
 
         chip_row = QHBoxLayout()
         chip_row.setContentsMargins(0, 0, 0, 0)
-        chip = Chip("Assist", "plain")
+        chip = QFrame()
         chip.setStyleSheet(
-            "QLabel { background: #1A1F26; border: 1px solid #262E38; border-radius: 9px;"
-            " color: #6B7484; font-size: 10px; padding: 1px 8px; }"
+            "QFrame { background: #171C23; border: 1px solid #262E38; border-radius: 8px; }"
         )
+        cl = QHBoxLayout(chip)
+        cl.setContentsMargins(7, 2, 8, 2)
+        cl.setSpacing(5)
+        ci = QLabel()
+        ci.setPixmap(icons.pixmap("sparkle", 10, TEXT3))
+        cl.addWidget(ci)
+        ct = QLabel("Assist")
+        ct.setStyleSheet(f"color: {TEXT3}; font-size: 10px;")
+        cl.addWidget(ct)
         chip_row.addWidget(chip, 0, Qt.AlignLeft)
         chip_row.addStretch(1)
         card.body.addLayout(chip_row)
 
-        self.type_row = QWidget()
+        self.type_row = QFrame()
+        self.type_row.setObjectName("TypePanel")
+        self.type_row.setStyleSheet(
+            "QFrame#TypePanel { background: #11161C; border: 1px solid #3A332A; border-radius: 9px; }"
+        )
         tr = QHBoxLayout(self.type_row)
-        tr.setContentsMargins(0, 0, 0, 0)
+        tr.setContentsMargins(10, 6, 6, 6)
         tr.setSpacing(8)
-        self.type_input = QLineEdit()
-        self.type_input.setPlaceholderText("输入要发到手机的文字…")
-        self.type_input.setFixedHeight(30)
+
+        tcol2 = QVBoxLayout()
+        tcol2.setSpacing(1)
+        self.type_input = _RemoteLineEdit()
+        self.type_input.setFrame(False)
+        self.type_input.setPlaceholderText("在此输入：按键将发送到手机…")
         self.type_input.setStyleSheet(
-            "QLineEdit { background: #11161C; border: 1px solid #26303C; border-radius: 8px;"
-            " color: #DCE3EC; font-size: 12px; padding: 0 10px; }"
-            "QLineEdit:focus { border-color: #4A3B22; }"
+            "QLineEdit { background: transparent; border: none; color: #DCE3EC;"
+            " font-size: 12px; padding: 0; }"
         )
         self.type_input.returnPressed.connect(self._send_typed)
-        tr.addWidget(self.type_input, 1)
-        btn_send = QPushButton("发送")
-        btn_send.setCursor(Qt.PointingHandCursor)
-        btn_send.setFixedHeight(30)
-        btn_send.setStyleSheet(
-            f"QPushButton {{ background: {ACCENT_SOFT}; border: none; border-radius: 8px;"
-            f" color: {ACCENT}; font-size: 11.5px; padding: 0 12px; }}"
-            f"QPushButton:hover {{ background: #4A3A24; }}"
+        self.type_input.delta.connect(self._on_type_delta)
+        self.type_input.installEventFilter(self)
+        tcol2.addWidget(self.type_input)
+        hint = QLabel("Enter 发送 · Ctrl+V 粘贴 · Esc 停止")
+        hint.setStyleSheet(f"color: {TEXT3}; font-size: 10px;")
+        tcol2.addWidget(hint)
+        tr.addLayout(tcol2, 1)
+
+        paste = QPushButton("粘贴")
+        paste.setCursor(Qt.PointingHandCursor)
+        paste.setIcon(icons.icon("clipboard", 12, TEXT2))
+        paste.setFocusPolicy(Qt.NoFocus)
+        paste.setFixedHeight(28)
+        paste.setMinimumWidth(62)
+        paste.setStyleSheet(
+            f"QPushButton {{ background: #1B2028; border: 1px solid #303946; border-radius: 7px;"
+            f" color: {TEXT2}; font-size: 10.5px; padding: 0 8px; }}"
+            f"QPushButton:hover {{ background: #232A34; color: {TEXT}; border-color: #46515F; }}"
         )
-        btn_send.clicked.connect(self._send_typed)
-        tr.addWidget(btn_send)
+        paste.clicked.connect(self._paste_to_type)
+        tr.addWidget(paste, 0, Qt.AlignVCenter)
+
         self.type_row.hide()
         card.body.addWidget(self.type_row)
         return card
 
+    def _style_type_button(self, on: bool) -> None:
+        if on:
+            self.btn_type.setText("停止")
+            self.btn_type.setStyleSheet(
+                "QPushButton { background: #35221E; border: 1px solid #4E302B; border-radius: 13px;"
+                " min-height: 24px; max-height: 24px;"
+                f" color: #E79086; font-size: 11.5px; font-weight: 600; padding: 0 12px; }}"
+                "QPushButton:hover { background: #452A25; }"
+            )
+        else:
+            self.btn_type.setText("开始")
+            self.btn_type.setStyleSheet(
+                f"QPushButton {{ background: {ACCENT}; border: none; border-radius: 13px;"
+                " min-height: 26px; max-height: 26px;"
+                " color: #1C1305; font-size: 11.5px; font-weight: 600; padding: 0 13px; }"
+                f"QPushButton:hover {{ background: {ACCENT_HOVER}; }}"
+            )
+        # Qt 的全局 QSS 会用 min-height 把 fixedHeight 压回 20px；
+        # 圆角大于半高时 Qt 会退化成直角，所以样式改完后重新钉住高度。
+        self.btn_type.setFixedHeight(26)
+
+    def _type_device_name(self) -> str:
+        dev = getattr(self.app, "device", None)
+        name = getattr(dev, "display_name", "") if dev is not None else ""
+        return name or getattr(self.app, "serial", "") or "手机"
+
+    def _update_type_hint(self) -> None:
+        if not hasattr(self, "type_input"):
+            return
+        if self._ime_mode == "inactive":
+            text = "先在手机设置里启用并选中「MirrorDeck 输入法」…"
+        elif self._ime_mode == "no-target":
+            text = "先在手机上点一下文本框，然后输入"
+        elif self._ime_mode == "password":
+            text = "这个密码框不允许电脑输入"
+        elif self._ime_mode == "active":
+            text = f"已接管：按键将发送到 {self._type_device_name()}…"
+        else:
+            text = "旧输入通道：按回车发送整段文字…"
+        self.type_input.setPlaceholderText(text)
+
+    def _query_ime_status(self, open_settings: bool = True) -> None:
+        """问手机端输入法是否已选中、当前输入框能不能写。"""
+        server = getattr(self.app, "server", None)
+        if server is None or not server.is_connected():
+            self._ime_ready = False
+            self._ime_mode = "fallback"
+            self._update_type_hint()
+            return
+
+        def done(msg) -> None:
+            enabled = bool(msg.get("enabled", msg.get("active")))
+            selected = bool(msg.get("selected", msg.get("active")))
+            password = bool(msg.get("password"))
+            ready = bool(msg.get("ready"))
+            was_ready = self._ime_ready
+            self._ime_ready = selected and not password
+            if password:
+                self._ime_mode = "password"
+            elif not enabled or not selected:
+                self._ime_mode = "inactive"
+            elif not ready:
+                self._ime_mode = "no-target"
+            else:
+                self._ime_mode = "active"
+            self.type_input.setReadOnly(password)
+            self._update_type_hint()
+            # 状态查询回来之前已经敲进本地框的字，补发一次，避免前几个字丢掉。
+            if self._ime_ready and not was_ready:
+                pending = self.type_input.text()
+                if pending:
+                    self._send_ime("text", text=pending)
+            if not selected:
+                if open_settings:
+                    self.app.toast(
+                        "先在手机设置里启用并选中「MirrorDeck 输入法」"
+                        if not enabled else "在手机输入法选择器里选中「MirrorDeck 输入法」",
+                        "warn",
+                    )
+                    # 用户刚点「开始」，直接把手机带到输入法设置，少走一层菜单
+                    self._phone("settings", panel="ime", quiet=True)
+                # 从设置页返回时电脑并不知情，隔一会儿再问一次，选中后自动接管
+                self._schedule_ime_recheck()
+
+        self._phone("ime-status", done, quiet=True)
+
+    def _schedule_ime_recheck(self) -> None:
+        if self._ime_retry_pending:
+            return
+        self._ime_retry_pending = True
+        QTimer.singleShot(2200, self._recheck_ime_status)
+
+    def _recheck_ime_status(self) -> None:
+        self._ime_retry_pending = False
+        if not getattr(self, "type_row", None) or not self.type_row.isVisible():
+            return
+        # 只在“还没开启/没选中”时轮询；已接管或密码框都不需要再打扰手机
+        if self._ime_mode == "inactive" and not self._ime_ready:
+            self._query_ime_status(open_settings=False)
+
+    def _on_type_delta(self, op: str, value: str) -> None:
+        if not self._ime_ready:
+            return
+        if op == "text" and value:
+            self._send_ime("text", text=value)
+        elif op == "delete":
+            self._send_ime("delete", count=int(value or "1"))
+
+    def _send_ime(self, op: str, text: str = "", count: int = 1) -> None:
+        """边打边发，不等回车；伴侣通道才走这条低延迟路径。"""
+        server = getattr(self.app, "server", None)
+        if server is None or not server.is_connected():
+            return
+        payload = {"t": "phone", "act": "ime", "op": op}
+        if text:
+            payload["text"] = text
+        if op == "delete":
+            payload["count"] = count
+        try:
+            server.send_json(payload)
+        except Exception:
+            pass
+
     def _toggle_type_box(self) -> None:
         on = not self.type_row.isVisible()
         self.type_row.setVisible(on)
-        self.btn_type.setText("收起" if on else "开始")
+        self.type_sub.setVisible(on)
+        self._style_type_button(on)
         if on:
+            self.type_input.reset_text()
+            self._ime_ready = False
+            self._ime_mode = "fallback"
+            self._update_type_hint()
+            self._query_ime_status()
             self.type_input.setFocus()
+        else:
+            self.type_input.reset_text()
+
+    def _close_type_box(self) -> None:
+        if self.type_row.isVisible():
+            self._toggle_type_box()
+
+    def _paste_to_type(self) -> None:
+        text = QGuiApplication.clipboard().text()
+        if not text:
+            return
+        self.type_input.setText(" ".join(text.splitlines()))
+        self.type_input.setFocus()
 
     def _send_typed(self) -> None:
         text = self.type_input.text().strip()
+        if self._ime_ready:
+            if text:
+                self._send_ime("enter")
+            self.type_input.reset_text()
+            return
         if not text:
             return
         if not self._adb_ok():
@@ -1965,7 +2269,7 @@ class CastPage(QWidget):
                 ),
                 text=text,
             )
-            self.type_input.clear()
+            self.type_input.reset_text()
             return
         # ADB 的 input text 只吃 ASCII，空格要写成 %s；中文走 ADBKeyboard 广播
         if all(ord(ch) < 128 for ch in text):
@@ -1976,7 +2280,7 @@ class CastPage(QWidget):
                 f"am broadcast -a ADB_INPUT_B64 --es msg {b64}",
                 lambda _o: self.app.toast("已发给手机输入法（需要装 ADBKeyboard）"),
             )
-        self.type_input.clear()
+        self.type_input.reset_text()
 
     # ---- 聊天
     def _build_chat_card(self) -> QFrame:
@@ -2077,12 +2381,24 @@ class CastPage(QWidget):
         if not text:
             self.app.toast("电脑剪贴板是空的")
             return
-        if getattr(self.app, "engine", "") != "adb":
-            self.app.toast("剪贴板同步走数据线/无线投屏通道，先连上手机")
+        engine = getattr(self.app, "engine", "")
+        if engine == "companion":
+            server = getattr(self.app, "server", None)
+            if server is None or not server.is_connected():
+                self.app.toast("手机端连接已经断开，重新连一下再发送", "err")
+                return
+            server.send_clipboard(text)
+            # 手动发送也算一次同步，避免轮询又重复推一遍
+            if hasattr(self.app, "_last_clip"):
+                self.app._last_clip = text
+            self.app.toast("已把电脑剪贴板发送到手机")
             return
-        # scrcpy 默认开剪贴板自动同步：把文字放进电脑剪贴板，手机那边就已经有了
-        cb.setText(text)
-        self.app.toast("已把电脑剪贴板同步到手机")
+        if engine == "adb":
+            # scrcpy 默认开剪贴板自动同步：把文字放进电脑剪贴板，手机那边就已经有了
+            cb.setText(text)
+            self.app.toast("已把电脑剪贴板同步到手机")
+            return
+        self.app.toast("先连上手机：数据线或扫码投屏都可以", "warn")
 
     def _find_phone(self) -> None:
         server = getattr(self.app, "server", None)
@@ -2306,6 +2622,7 @@ class CastPage(QWidget):
                 pass
             self._refresh_phone_state()
             self._load_chats()
+            self._update_type_hint()
         else:
             self.state_dot.set_color(TEXT3)
             self.state_text.setText("未连接")
@@ -2336,6 +2653,12 @@ class CastPage(QWidget):
             self.stat_bitrate.set_value("—")
             self.stat_latency.set_value("—")
             self._sync_locks()
+            if hasattr(self, "type_row") and self.type_row.isVisible():
+                self._toggle_type_box()
+            self._ime_ready = False
+            self._ime_mode = "fallback"
+            if hasattr(self, "type_input"):
+                self._update_type_hint()
         self._sync_buttons()
 
     # ------------------------------------------------------------ 状态面板
@@ -2413,6 +2736,11 @@ class CastPage(QWidget):
         )
 
     def eventFilter(self, obj, event) -> bool:
+        if obj is getattr(self, "type_input", None):
+            if event.type() in (QEvent.KeyPress, QEvent.ShortcutOverride):
+                if event.key() == Qt.Key_Escape:
+                    self._close_type_box()
+                    return True
         if not self._is_canvas(obj):
             return super().eventFilter(obj, event)
         if obj is self.canvas and self.app.engine == "companion":

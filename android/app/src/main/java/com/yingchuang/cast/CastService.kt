@@ -140,6 +140,13 @@ class CastService : Service() {
     @Volatile
     private var paused = false
 
+    /** 「在手机上播放」：手机声音留在手机，不压音量、不送电脑。 */
+    @Volatile
+    private var phoneLocalAudio = false
+
+    /** 电脑声音回传的 AudioTrack 播放器；空表示没开「手机作为扬声器」。 */
+    private var pcAudio: PcAudioPlayer? = null
+
     /** 手机→电脑正在传文件：这期间视频丢帧让路，避免两个大流量互相挤。 */
     @Volatile
     private var transferring = false
@@ -414,9 +421,14 @@ class CastService : Service() {
             fileReceiver?.onFrame(data)
         }
 
+        override fun onPcAudio(data: ByteArray) {
+            pcAudio?.feed(data)
+        }
+
         override fun onDisconnected(reason: String) {
             if (closing || session.get() != mySession) return
             Log.i(TAG, "disconnected: $reason")
+            pcAudio?.stop(); pcAudio = null
             mainHandler.post {
                 if (closing || session.get() != mySession) return@post
                 if (projection != null && reconnects < 2 && PhonePrefs.of(this@CastService).autoReconnect) {
@@ -482,6 +494,8 @@ class CastService : Service() {
             put("model", Build.MODEL)
             put("android", Build.VERSION.RELEASE)
             put("ver", BuildConfig.VERSION_NAME)
+            // 电脑端据此判断能不能开「手机作为扬声器」/「在手机上播放」
+            put("cap", "pc-audio,phone-audio")
             put("w", outW)
             put("h", outH)
             put("codec", codecName)
@@ -975,9 +989,15 @@ class CastService : Service() {
 
     // ------------------------------------------------------------------ 音频
     private fun startAudio() {
+        // 「在手机上播放」或电脑声音回传时，手机这一路不送电脑，重连/切回来也别偷偷采
+        if (phoneLocalAudio || pcAudio != null) {
+            audio?.stop(); audio = null
+            return
+        }
         val proj = projection ?: return
         val client = net ?: return
-        mutePhoneForCast()
+        if (!phoneLocalAudio) mutePhoneForCast()
+        audio?.stop()
         audio = AudioCapture(client, { proj }, { audioAllowed() }).also { it.start() }
     }
 
@@ -987,37 +1007,77 @@ class CastService : Service() {
      */
     private fun audioAllowed(): Boolean = true
 
+    // ------------------------------------------------------ 电脑声音 / 手机本地
+    private fun setPcAudio(on: Boolean) {
+        if (on) {
+            if (pcAudio == null) pcAudio = PcAudioPlayer()
+            // 电脑声音要能从手机出来，先把投屏时的静音恢复；同时停掉手机→电脑采集，
+            // 否则同一份手机声音会在电脑和手机各放一遍。
+            restorePhoneVolume(audible = true)
+            audio?.stop()
+            audio = null
+        } else {
+            pcAudio?.stop()
+            pcAudio = null
+            if (!phoneLocalAudio) startAudio()
+        }
+    }
+
+    private fun setPhoneLocalAudio(on: Boolean) {
+        phoneLocalAudio = on
+        if (on) {
+            restorePhoneVolume()
+            audio?.stop()
+            audio = null
+        } else if (pcAudio == null) {
+            startAudio()
+        }
+    }
+
     // -------------------------------------------------------------- 手机静音
     private var savedMusicVolume = -1
     private var phoneMuted = false
 
     /** 投屏期间把手机媒体音量压到 0；断开时还原成投屏前的值。 */
     private fun mutePhoneForCast() {
-        if (savedMusicVolume >= 0) return
         val p = PhonePrefs.of(this)
         if (!p.mutePhoneOnCast) return
         runCatching {
             val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-            val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
-            savedMusicVolume = cur
-            p.castSavedVolume = cur
+            if (savedMusicVolume < 0) {
+                val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                savedMusicVolume = cur
+                p.castSavedVolume = cur
+            }
+            // 当扬声器时曾把音量抬起来过；关掉后要重新压回 0，不能因为已有 saved 就跳过
             am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 0, 0)
             phoneMuted = true
         }
     }
 
-    private fun restorePhoneVolume() {
+    private fun restorePhoneVolume(audible: Boolean = false) {
         val p = PhonePrefs.of(this)
-        val target = if (savedMusicVolume >= 0) savedMusicVolume else p.castSavedVolume
+        var target = if (savedMusicVolume >= 0) savedMusicVolume else p.castSavedVolume
+        if (audible && target <= 0) {
+            // 投屏时本来就把它压到 0 了；当扬声器用却还是 0，用户会以为没生效
+            runCatching {
+                val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                target = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) / 2
+            }
+        }
         if (target >= 0) {
             runCatching {
                 val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
                 am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, 0)
             }
         }
-        savedMusicVolume = -1
-        phoneMuted = false
-        runCatching { p.castSavedVolume = -1 }
+        // audible=true 只是临时抬起来给「手机作为扬声器」用，原始音量还得留着，
+        // 等关掉扬声器/断开时再还回去。
+        if (!audible) {
+            savedMusicVolume = -1
+            phoneMuted = false
+            runCatching { p.castSavedVolume = -1 }
+        }
     }
 
     // ------------------------------------------------------------ 短信 / 相册
@@ -1152,6 +1212,21 @@ class CastService : Service() {
         sendJsonBg(out)
     }
 
+    private fun deletePhotos(rid: Int, ids: List<Long>) {
+        val act = MainActivity.current
+        if (act == null || !MainActivity.foreground) {
+            sendJsonBg(JSONObject().put("t", "photo-delete").put("rid", rid).put("err", "app-not-open"))
+            return
+        }
+        act.runOnUiThread {
+            act.requestDeletePhotos(ids) { deleted, err ->
+                val out = JSONObject().put("t", "photo-delete").put("rid", rid).put("deleted", deleted)
+                if (err.isNotBlank()) out.put("err", err)
+                sendJsonBg(out)
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ 消息
     private fun handleMessage(msg: JSONObject) {
         when (msg.optString("t")) {
@@ -1245,6 +1320,18 @@ class CastService : Service() {
                 val name = msg.optString("name")
                 mediaExec.execute { sendPhotoBytes(rid, pid, name) }
             }
+            "photo-delete" -> {
+                val rid = msg.optInt("rid", 0)
+                val arr = msg.optJSONArray("ids")
+                val ids = ArrayList<Long>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optLong(i, 0L)
+                        if (id > 0L) ids.add(id)
+                    }
+                }
+                mediaExec.execute { deletePhotos(rid, ids) }
+            }
             "key" -> handleKey(msg.optString("k"))
             "clip" -> {
                 val text = msg.optString("text")
@@ -1253,6 +1340,8 @@ class CastService : Service() {
                     cm.setPrimaryClip(android.content.ClipData.newPlainText("pc", text))
                 }
             }
+            "pc-audio" -> setPcAudio(msg.optBoolean("on", false))
+            "phone-audio" -> setPhoneLocalAudio(msg.optBoolean("on", false))
             "bye" -> {
                 teardown(notifyPc = false)
                 CastState.update("电脑端已断开", "投屏结束", false)
@@ -1301,6 +1390,13 @@ class CastService : Service() {
                             .put("msg", if (ok) "已请求手机打开设置，没弹出就看一眼通知栏" else "打不开手机设置")
                     }
                     "type" -> PhoneControls.typeText(msg.optString("text"))
+                    "ime" -> PhoneControls.imeText(
+                        this,
+                        msg.optString("op", "text"),
+                        msg.optString("text"),
+                        msg.optInt("count", 1),
+                    )
+                    "ime-status" -> PhoneControls.imeStatus(this)
                     "open" -> PhoneControls.openUrl(this, msg.optString("url"))
                     else -> JSONObject().put("ok", false).put("msg", "手机端不认识这个操作")
                 }
@@ -1794,6 +1890,7 @@ class CastService : Service() {
         pendingConfig = null
         preparing = false
         audio?.stop(); audio = null
+        pcAudio?.stop(); pcAudio = null
         stopVideo()
         if (notifyPc) {
             runCatching {

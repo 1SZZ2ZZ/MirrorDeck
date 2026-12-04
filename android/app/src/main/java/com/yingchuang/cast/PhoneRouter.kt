@@ -26,6 +26,13 @@ object PhoneRouter {
                         .put("msg", if (ok) "已请求手机打开设置，没弹出就看一眼通知栏" else "打不开手机设置")
                 }
                 "type" -> PhoneControls.typeText(msg.optString("text"))
+                "ime" -> PhoneControls.imeText(
+                    ctx,
+                    msg.optString("op", "text"),
+                    msg.optString("text"),
+                    msg.optInt("count", 1),
+                )
+                "ime-status" -> PhoneControls.imeStatus(ctx)
                 "open" -> PhoneControls.openUrl(ctx, msg.optString("url"))
                 else -> JSONObject().put("ok", false).put("msg", "手机端不认识这个操作")
             }

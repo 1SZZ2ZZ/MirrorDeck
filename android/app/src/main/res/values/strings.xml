@@ -3,6 +3,7 @@
     <string name="app_name">MirrorDeck</string>
     <string name="accessibility_label">MirrorDeck · 反向控制</string>
     <string name="accessibility_desc">允许电脑端的鼠标点击与按键事件注入到本机，用于反向控制。不读取屏幕内容。</string>
+    <string name="ime_name">MirrorDeck 输入法</string>
 
     <string name="scan_title">扫一扫</string>
     <string name="scan_back">返回</string>

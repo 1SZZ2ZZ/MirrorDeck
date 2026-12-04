@@ -10,14 +10,18 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QDialog,
+    QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
+    QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from . import icons
-from .theme import ACCENT, ACCENT_SOFT, BORDER, CARD, ELEV, TEXT, TEXT2, TEXT3
+from .theme import ACCENT, ACCENT_HOVER, ACCENT_SOFT, BORDER, CARD, ELEV, TEXT, TEXT2, TEXT3
 from .widgets import Chip, ToggleSwitch
 
 
@@ -190,64 +194,229 @@ class SwitchRow(QWidget):
 class GuideDialog(QDialog):
     """功能指南：讲清每块需要什么，避免点了没反应。"""
 
-    ROWS = (
-        ("投屏", "USB 数据线，或扫码/附近的电脑连上同一局域网"),
-        ("发送文件", "已连接手机；USB 或无线都行"),
-        ("发送剪贴板", "已连接手机，且允许剪贴板同步"),
-        ("查找手机", "已连接手机，手机未静音"),
-        ("通知", "手机「通知使用权」允许 MirrorDeck"),
-        ("勿扰 / Wi-Fi / 蓝牙", "数据线连接（走 ADB），部分机型需要额外权限"),
-        ("热点", "需要手机端支持，当前版本未接入"),
-        ("手电筒", "需要手机端支持，当前版本未接入"),
-        ("接续相机 / 作为摄像头", "已连接手机；手机会在后台采集，电脑上直接出画面"),
-        ("在手机上输入", "已连接手机；中文输入需要手机装输入法桥"),
-        ("聊天", "已连接手机，并允许读取短信"),
+    SECTIONS = (
+        ("投屏与文件", (
+            ("cast", "投屏", "USB 数据线，或扫码 / 附近设备连上同一局域网", "USB / 局域网", "neutral"),
+            ("send", "发送文件", "连接手机后，走 USB 或无线通道", "连接后", "neutral"),
+            ("clipboard", "发送剪贴板", "连接手机，并允许剪贴板同步", "需权限", "warn"),
+        )),
+        ("手机控制", (
+            ("ring", "查找手机", "连接手机，手机未静音", "连接后", "neutral"),
+            ("bell", "通知", "手机「通知使用权」允许 MirrorDeck", "需权限", "warn"),
+            ("wifi", "勿扰 / Wi-Fi / 蓝牙", "需数据线连接（ADB），部分机型额外授权", "需数据线", "warn"),
+            ("globe", "热点", "等待手机端支持，当前版本未接入", "未接入", "off"),
+            ("flashlight", "手电筒", "等待手机端支持，当前版本未接入", "未接入", "off"),
+        )),
+        ("相机与输入", (
+            ("camera", "接续相机 / 作为摄像头", "连接手机后，手机后台采集，电脑直接出画面", "连接后", "neutral"),
+            ("keyboard", "在手机上输入", "连接手机；中文输入需安装输入法桥", "需输入法桥", "warn"),
+        )),
+        ("消息同步", (
+            ("chat", "聊天", "连接手机，并允许读取短信", "需权限", "warn"),
+        )),
     )
+
+    BADGES = {
+        "neutral": (TEXT2, "#1D232C", "#29323E"),
+        "warn": (ACCENT, "#2F261A", "#5A4526"),
+        "off": ("#5F6876", "#15191F", "#232A33"),
+    }
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("功能指南")
-        self.setMinimumWidth(520)
+        self.setModal(True)
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setFixedSize(680, 700)
+
+        shell = QVBoxLayout(self)
+        shell.setContentsMargins(18, 18, 18, 18)
+        shell.setSpacing(0)
+
+        card = QFrame()
+        card.setObjectName("GuideCard")
+        card.setAttribute(Qt.WA_StyledBackground, True)
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(0, 0, 0, 0)
+        card_lay.setSpacing(0)
+        shell.addWidget(card)
+
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(38)
+        shadow.setOffset(0, 12)
+        shadow.setColor(QColor(0, 0, 0, 170))
+        card.setGraphicsEffect(shadow)
+
         self.setStyleSheet(
-            f"QDialog {{ background: {CARD}; }}"
-            f"QLabel {{ color: {TEXT}; }}"
+            f"""
+            QDialog {{ background: transparent; }}
+            QFrame#GuideCard {{
+                background: {CARD};
+                border: 1px solid #2B3542;
+                border-radius: 16px;
+            }}
+            QWidget#GuideHeader, QWidget#GuideFooter {{ background: transparent; }}
+            QLabel#GuideTitle {{ color: {TEXT}; font-size: 18px; font-weight: 600; }}
+            QLabel#GuideSub {{ color: {TEXT3}; font-size: 11.5px; }}
+            QFrame#GuideDivider {{ background: #242C36; border: none; max-height: 1px; }}
+            QScrollArea {{ background: transparent; border: none; }}
+            QScrollBar:vertical {{
+                background: transparent; width: 8px; margin: 4px 0 4px 0;
+            }}
+            QScrollBar::handle:vertical {{
+                background: #3A4452; border-radius: 4px; min-height: 28px;
+            }}
+            QScrollBar::handle:vertical:hover {{ background: #4A5666; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+            QLabel#GuideSection {{
+                color: {TEXT3}; font-size: 10.5px; font-weight: 600;
+                padding: 12px 10px 5px 10px;
+            }}
+            QFrame#GuideRow {{
+                background: transparent;
+                border: none;
+                border-radius: 9px;
+            }}
+            QFrame#GuideRow:hover {{ background: #1C222B; }}
+            """
         )
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 20, 24, 20)
-        lay.setSpacing(4)
 
+        # ---------------------------------------------------------- 标题栏
+        header = QWidget()
+        header.setObjectName("GuideHeader")
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(22, 18, 16, 14)
+        hl.setSpacing(12)
+
+        mark = QLabel()
+        mark.setFixedSize(38, 38)
+        mark.setAlignment(Qt.AlignCenter)
+        mark.setStyleSheet(
+            f"background: {ACCENT_SOFT}; border: 1px solid #5A4526; border-radius: 11px;"
+        )
+        mark.setPixmap(icons.pixmap("sparkle", 18, ACCENT))
+        hl.addWidget(mark)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
         title = QLabel("功能指南")
-        title.setStyleSheet(f"color: {TEXT}; font-size: 20px; font-weight: 600;")
-        lay.addWidget(title)
-        sub = QLabel("每项功能需要什么，以及在哪里找到它。")
-        sub.setStyleSheet(f"color: {TEXT3}; font-size: 12px;")
-        lay.addWidget(sub)
-        lay.addSpacing(10)
+        title.setObjectName("GuideTitle")
+        sub = QLabel("11 项功能的连接条件与权限说明。")
+        sub.setObjectName("GuideSub")
+        title_col.addWidget(title)
+        title_col.addWidget(sub)
+        hl.addLayout(title_col, 1)
 
-        for name, need in self.ROWS:
-            row = QWidget()
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(0, 0, 0, 0)
-            rl.setSpacing(12)
-            n = QLabel(name)
-            n.setFixedWidth(160)
-            n.setStyleSheet(f"color: {TEXT}; font-size: 12.5px;")
-            rl.addWidget(n)
-            d = QLabel(need)
-            d.setWordWrap(True)
-            d.setStyleSheet(f"color: {TEXT2}; font-size: 12px;")
-            rl.addWidget(d, 1)
-            lay.addWidget(row)
-
-        lay.addSpacing(14)
-        close = QLabel("知道了")
-        close.setAlignment(Qt.AlignCenter)
-        close.setFixedHeight(36)
+        close = QPushButton("×")
+        close.setFixedSize(30, 30)
         close.setCursor(Qt.PointingHandCursor)
         close.setStyleSheet(
-            f"QLabel {{ background: {ACCENT_SOFT}; border-radius: 18px; color: {ACCENT};"
-            f" font-size: 12.5px; font-weight: 600; }}"
-            f"QLabel:hover {{ background: #4A3A24; }}"
+            f"QPushButton {{ background: transparent; border: none; color: #7C8797;"
+            f" font-size: 20px; padding: 0; }}"
+            f"QPushButton:hover {{ background: #232A34; color: {TEXT}; border-radius: 8px; }}"
         )
-        close.mouseReleaseEvent = lambda _e: self.accept()
-        lay.addWidget(close)
+        close.clicked.connect(self.reject)
+        hl.addWidget(close, 0, Qt.AlignTop)
+        card_lay.addWidget(header)
+
+        line = QFrame()
+        line.setObjectName("GuideDivider")
+        line.setFixedHeight(1)
+        card_lay.addWidget(line)
+
+        # ---------------------------------------------------------- 列表
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setStyleSheet("background: transparent;")
+        body_lay = QVBoxLayout(body)
+        body_lay.setContentsMargins(16, 4, 12, 12)
+        body_lay.setSpacing(2)
+
+        for section, rows in self.SECTIONS:
+            sec = QLabel(section)
+            sec.setObjectName("GuideSection")
+            body_lay.addWidget(sec)
+            for icon_name, name, need, badge, kind in rows:
+                body_lay.addWidget(self._make_row(icon_name, name, need, badge, kind))
+
+        body_lay.addStretch(1)
+        scroll.setWidget(body)
+        card_lay.addWidget(scroll, 1)
+
+        line2 = QFrame()
+        line2.setObjectName("GuideDivider")
+        line2.setFixedHeight(1)
+        card_lay.addWidget(line2)
+
+        # ---------------------------------------------------------- 底栏
+        footer = QWidget()
+        footer.setObjectName("GuideFooter")
+        fl = QHBoxLayout(footer)
+        fl.setContentsMargins(22, 12, 18, 15)
+        hint = QLabel("滚动查看全部 · Esc 关闭")
+        hint.setStyleSheet(f"color: {TEXT3}; font-size: 11px;")
+        fl.addWidget(hint)
+        fl.addStretch(1)
+
+        ok = QPushButton("知道了")
+        ok.setFixedSize(88, 32)
+        ok.setCursor(Qt.PointingHandCursor)
+        ok.setStyleSheet(
+            f"QPushButton {{ background: {ACCENT}; border: 1px solid {ACCENT};"
+            f" border-radius: 8px; color: #1C1305; font-size: 12px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: {ACCENT_HOVER}; border-color: {ACCENT_HOVER}; }}"
+        )
+        ok.clicked.connect(self.accept)
+        fl.addWidget(ok)
+        card_lay.addWidget(footer)
+
+    def _make_row(self, icon_name: str, name: str, need: str, badge: str, kind: str) -> QFrame:
+        fg, bg, border = self.BADGES.get(kind, self.BADGES["neutral"])
+        row = QFrame()
+        row.setObjectName("GuideRow")
+        row.setAttribute(Qt.WA_StyledBackground, True)
+        row.setFixedHeight(56)
+        h = QHBoxLayout(row)
+        h.setContentsMargins(10, 0, 10, 0)
+        h.setSpacing(12)
+
+        tile = QLabel()
+        tile.setFixedSize(32, 32)
+        tile.setAlignment(Qt.AlignCenter)
+        tile.setStyleSheet(
+            f"background: #1D232C; border: 1px solid #2A3340; border-radius: 9px;"
+        )
+        tile.setPixmap(icons.pixmap(icon_name, 16, fg if kind == "warn" else TEXT2))
+        h.addWidget(tile)
+
+        texts = QVBoxLayout()
+        texts.setSpacing(1)
+        n = QLabel(name)
+        n.setStyleSheet(f"color: {TEXT}; font-size: 12.5px; font-weight: 500;")
+        d = QLabel(need)
+        d.setStyleSheet(f"color: {TEXT2}; font-size: 11.5px;")
+        texts.addWidget(n)
+        texts.addWidget(d)
+        h.addLayout(texts, 1)
+
+        chip = QLabel(badge)
+        chip.setFixedHeight(21)
+        chip.setStyleSheet(
+            f"QLabel {{ background: {bg}; border: 1px solid {border}; border-radius: 10px;"
+            f" color: {fg}; font-size: 10px; font-weight: 500; padding: 0 8px; }}"
+        )
+        h.addWidget(chip)
+        return row
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        parent = self.parentWidget()
+        if parent is not None:
+            geo = parent.window().frameGeometry()
+            self.move(geo.center() - self.rect().center())
+

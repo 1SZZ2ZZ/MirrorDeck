@@ -42,6 +42,78 @@ object LanDiscovery {
 
     data class Result(val beacons: List<PcBeacon>, val denied: Boolean)
 
+    /**
+     * 只问某一台电脑：现在还在不在、还开不开放一键连接、当前短令牌是什么。
+     *
+     * 附近列表可能是十几秒前扫出来的，里面的 token 可能已经过期；点击连接时
+     * 必须重新发一次单播探针，不能把列表里的旧 token 直接拿去握手。
+     *
+     * code 为空 = 要最新名片和 token；code 非空 = 顺便验证这个配对码现在是否还有效。
+     */
+    data class Probe(val beacon: PcBeacon?, val denied: Boolean = false)
+
+    fun probe(host: String, code: String = "", timeoutMs: Long = 1500L): Probe {
+        if (host.isBlank()) return Probe(null)
+        val payload = JSONObject().apply {
+            put("t", "mirror-probe")
+            put("code", code)
+            put("v", 1)
+        }.toString().toByteArray(Charsets.UTF_8)
+        var sock: DatagramSocket? = null
+        try {
+            val s = DatagramSocket()
+            s.soTimeout = 220
+            sock = s
+            val target = InetSocketAddress(host, PORT)
+            val buf = ByteArray(2048)
+            val startedAt = System.currentTimeMillis()
+            var lastSent = 0L
+            while (System.currentTimeMillis() - startedAt < timeoutMs) {
+                val now = System.currentTimeMillis()
+                if (now - lastSent > 320) {
+                    // UDP 丢一次很常见，短时间重复几遍；有回应立刻结束
+                    runCatching {
+                        s.send(DatagramPacket(payload, payload.size, target))
+                    }
+                    lastSent = now
+                }
+                val pkt = DatagramPacket(buf, buf.size)
+                try {
+                    s.receive(pkt)
+                } catch (e: SocketTimeoutException) {
+                    continue
+                }
+                val json = runCatching {
+                    JSONObject(String(pkt.data, 0, pkt.length, Charsets.UTF_8))
+                }.getOrNull() ?: continue
+                when (json.optString("t")) {
+                    "mirror-deny" -> return Probe(null, true)
+                    "mirror-here", "mirror-beacon" -> {
+                        val ip = json.optString("ip").ifBlank {
+                            pkt.address?.hostAddress.orEmpty()
+                        }
+                        if (ip.isEmpty()) continue
+                        val item = PcBeacon(
+                            json.optString("name", "电脑"),
+                            ip,
+                            json.optInt("port", 8788),
+                            json.optString("t") == "mirror-here" && code.isNotBlank(),
+                            json.optString("id"),
+                            json.optInt("open", 0) == 1,
+                            json.optString("token"),
+                        )
+                        return Probe(item)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "probe failed", e)
+        } finally {
+            runCatching { sock?.close() }
+        }
+        return Probe(null)
+    }
+
     fun find(ctx: Context, code: String, timeoutMs: Long = 2200L): Result {
         val verified = LinkedHashMap<String, PcBeacon>()
         val heard = LinkedHashMap<String, PcBeacon>()

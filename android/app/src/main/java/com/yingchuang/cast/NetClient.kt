@@ -23,6 +23,8 @@ class NetClient(private val listener: Listener) {
         fun onDisconnected(reason: String)
         /** 电脑端发来的文件块（type 4），由 FileReceiver 落盘。 */
         fun onFileFrame(data: ByteArray) {}
+        /** 电脑端发来的系统声音 PCM（type 6）。 */
+        fun onPcAudio(data: ByteArray) {}
     }
 
     companion object {
@@ -34,6 +36,8 @@ class NetClient(private val listener: Listener) {
         const val T_FILE = 4
         /** 图片块：payload = 4B 序号 + 数据，电脑端取相册原图用。 */
         const val T_IMAGE = 5
+        /** 电脑声音 PCM（48 kHz / 16-bit / 立体声），手机 AudioTrack 直接播放。 */
+        const val T_PC_AUDIO = 6
     }
 
     private var socket: Socket? = null
@@ -91,6 +95,8 @@ class NetClient(private val listener: Listener) {
                     runCatching { listener.onJson(JSONObject(String(payload, Charsets.UTF_8))) }
                 } else if (type == T_FILE) {
                     runCatching { listener.onFileFrame(payload) }
+                } else if (type == T_PC_AUDIO) {
+                    runCatching { listener.onPcAudio(payload) }
                 }
             }
         } catch (e: Exception) {

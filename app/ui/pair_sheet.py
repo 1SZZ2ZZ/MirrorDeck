@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..paths import project_root
+from ..paths import VERSION, project_root
 from ..settings import CFG
 from . import icons
 from .pages.wireless import _Spinner, _step_badge
@@ -438,7 +438,7 @@ class PairSheet(QWidget):
             self.qr_label.setGraphicsEffect(None)
 
     def _install_help(self) -> None:
-        apk = project_root() / "dist" / "MirrorDeck-v1.6.4.apk"
+        apk = project_root() / "dist" / f"MirrorDeck-v{VERSION}.apk"
         if apk.exists():
             try:
                 os.system(f'explorer /select,"{apk}"')
@@ -446,7 +446,7 @@ class PairSheet(QWidget):
                 return
             except Exception:
                 pass
-        self.app.toast("手机端安装包：Releases 页下载 MirrorDeck-v1.6.4.apk", "warn")
+        self.app.toast(f"手机端安装包：Releases 页下载 MirrorDeck-v{VERSION}.apk", "warn")
 
     # ------------------------------------------------------------------ 连接
     def _on_connected(self, info) -> None:

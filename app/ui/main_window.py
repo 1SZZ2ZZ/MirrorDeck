@@ -7,7 +7,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -47,6 +47,7 @@ from ..core.cinema import DENOISE_LABELS, FILL_LABELS, KeepAwake
 from ..core.decoder import StreamDecoder
 from ..core.docscan import save_scanned
 from ..core.pairing import PairServer
+from ..core.pc_audio import PcAudioStreamer
 from ..core.playback import AdbPlayback
 from ..core.recorder import FrameRecorder, draw_watermark, record_path, save_snapshot
 from ..core.scrcpy_session import ScrcpySession, WindowEmbedder
@@ -59,6 +60,7 @@ from .camera_window import CameraWindow
 from .float_view import FloatView
 from .pages.cast import CastPage
 from .pages.messages import SmsPage
+from .pages.notifications import NotificationsPage
 from .pages.photos import PhotosPage
 from .pages.prefs import PrefsPage
 from .pages.transfer import TransferPage
@@ -197,18 +199,41 @@ class StatusPill(QFrame):
         self.dot.set_color(color, pulse)
 
 
+class _BlankTopLevelGuard(QObject):
+    """兜住误变成顶层窗口的普通 QWidget：这种窗口没有标题，在 Windows 上就是白框。"""
+
+    def __init__(self, host: "MainWindow"):
+        super().__init__(host)
+        self.host = host
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Show and isinstance(obj, QWidget) and obj is not self.host:
+            try:
+                if (obj.isWindow() and obj.windowType() in (Qt.Widget, Qt.Window)
+                        and not obj.windowTitle()):
+                    logbook.write("ui", f"收起空白顶层窗口：{type(obj).__name__} {obj.objectName()!r}")
+                    obj.hide()
+                    obj.setParent(self.host)
+                    return True
+            except Exception:
+                pass
+        return False
+
+
 class MainWindow(QMainWindow):
     PAGES = (
         ("cast", "首页", "home"),
+        ("notif", "通知", "bell"),
         ("sms", "消息", "chat"),
         ("photos", "照片", "image"),
     )
     TITLES = {
         "cast": ("屏幕投送", "把手机画面与声音实时送到这台电脑"),
+        "notif": ("通知", "手机通知会集中显示在电脑上"),
         "pair": ("连接手机", "手机扫码，或从「附近的电脑」里点这台电脑"),
         "sms": ("消息", "在电脑上查看与复制手机短信"),
         "photos": ("照片", "浏览手机照片并传输到电脑"),
-        "transfer": ("文件传输", "电脑与手机互传文件，拖进窗口即可发送"),
+        "transfer": ("文件传输", "电脑与手机之间，拖拽即传"),
         "prefs": ("设置", "权限、水印、已配对设备与组件"),
     }
 
@@ -247,6 +272,9 @@ class MainWindow(QMainWindow):
         self._clip_timer.setInterval(120)
         self._clip_timer.timeout.connect(self._push_pc_clipboard)
         self.audio = AudioPlayer(self)
+        self.pc_audio = PcAudioStreamer(self)
+        self.pc_audio.failed.connect(self._on_pc_audio_failed)
+        self.pc_audio.send_failed.connect(self._on_pc_audio_send_failed)
         self.recorder = FrameRecorder(self)
         self.bridge = AsyncBridge(self)
         self.float_view: FloatView | None = None
@@ -308,6 +336,11 @@ class MainWindow(QMainWindow):
         self._beat_lost = False
 
         self._build_ui()
+        # 兜住误变成顶层窗口的内部控件，避免 Windows 上闪出没有标题的白色空窗。
+        self._top_guard = _BlankTopLevelGuard(self)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._top_guard)
         self._wire_engine()
         self._apply_dark_titlebar()
         # 不用 Qt 的 clipboard().dataChanged：它走 OLE，复制时偶尔会在输入同步回调里
@@ -344,9 +377,14 @@ class MainWindow(QMainWindow):
         self._toast_ready = False
         self._toast_device = ""
         self._tray: QSystemTrayIcon | None = None
+        self._tray_menu: QMenu | None = None
+        self._tray_status_action = None
+        self._tray_hint_shown = False
+        self._really_quit = False
 
         QTimer.singleShot(400, self.poll_devices)
         QTimer.singleShot(600, self._boot_server)
+        QTimer.singleShot(0, self._setup_tray)
 
     # ================================================================== UI
     def _build_ui(self) -> None:
@@ -450,12 +488,15 @@ class MainWindow(QMainWindow):
         self.picture.canvas.installEventFilter(self.cast_page)
         self.pair_page = PairPage(self)
         self.sms_page = SmsPage(self)
+        self.notif_page = NotificationsPage(self)
         self.photos_page = PhotosPage(self)
         self.transfer_page = TransferPage(self)
         self.prefs_page = PrefsPage(self)
+        self.cast_page.notificationsChanged.connect(self.notif_page.refresh)
         for key, page in (
             ("cast", self.cast_page),
             ("pair", self.pair_page),
+            ("notif", self.notif_page),
             ("sms", self.sms_page),
             ("photos", self.photos_page),
             ("transfer", self.transfer_page),
@@ -621,6 +662,9 @@ class MainWindow(QMainWindow):
         self.engine = "adb"
         self.serial = serial
         self.device = Device(serial=serial, model=serial)
+        # 页面如果正好停在「消息」，设备刚连上就要把“未连接”提示换成真实会话。
+        if getattr(self, "sms_page", None) is not None:
+            QTimer.singleShot(700, self.sms_page.reload)
         if getattr(self, "prefs_page", None) is not None and hasattr(self.prefs_page, "hd_panel"):
             self.prefs_page.hd_panel.apply_channel_limits("adb")
         self._start_notif_watch()
@@ -783,10 +827,13 @@ class MainWindow(QMainWindow):
         self.engine = ""
         self.device = None
         self.serial = ""
+        self._set_tray_status("未连接")
         self._sync_device_chip()
         self.hide_float_view()
         self.cast_page.set_connected(False)
         self.pill.set_state("未连接", TEXT3)
+        if getattr(self, "sms_page", None) is not None:
+            QTimer.singleShot(500, self.sms_page.reload)
         self.connect_btn.setText("连接设备")
         try:
             self.connect_btn.clicked.disconnect()
@@ -905,15 +952,60 @@ class MainWindow(QMainWindow):
             # 回调里抛 0x8001010d。这里宁可不弹系统通知，也不让主线程被 COM 打崩。
             self.toast(f"{app} · {title or text}", "plain")
 
+    def _setup_tray(self) -> None:
+        """常驻托盘：关主窗口只收进托盘，真正退出走托盘菜单。"""
+        if self._tray is not None:
+            return
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        ico = project_root() / "app" / "assets" / "mti-cast.ico"
+        icon = QIcon(str(ico)) if ico.exists() else self.windowIcon()
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip("MirrorDeck · 手机投屏")
+
+        menu = QMenu(self)
+        status = menu.addAction("未连接")
+        status.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction("显示 MirrorDeck", self._show_from_tray)
+        menu.addAction("退出", self.quit_app)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.messageClicked.connect(self._on_toast_clicked)
+        tray.show()
+        self._tray = tray
+        self._tray_menu = menu
+        self._tray_status_action = status
+
+    def _set_tray_status(self, text: str) -> None:
+        tray = getattr(self, "_tray", None)
+        if tray is None:
+            return
+        tray.setToolTip(f"MirrorDeck · {text}")
+        if self._tray_status_action is not None:
+            self._tray_status_action.setText(text)
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self._show_from_tray()
+
+    def _show_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_app(self) -> None:
+        self._really_quit = True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
     def _balloon(self, title: str, body: str) -> None:
         """WinRT 不可用时的兜底：走托盘气泡，Windows 一样收进通知中心。"""
+        self._setup_tray()
         if self._tray is None:
-            ico = project_root() / "app" / "assets" / "mti-cast.ico"
-            icon = QIcon(str(ico)) if ico.exists() else self.windowIcon()
-            self._tray = QSystemTrayIcon(icon, self)
-            self._tray.setToolTip("MirrorDeck")
-            self._tray.messageClicked.connect(self._on_toast_clicked)
-            self._tray.show()
+            return
         self._tray.showMessage(title, body, QSystemTrayIcon.Information, 6000)
 
     def _on_toast_clicked(self, _key: str = "") -> None:
@@ -980,6 +1072,7 @@ class MainWindow(QMainWindow):
 
     # ========================================================== 伴侣通道
     def _on_companion(self, info) -> None:
+        self._reset_phone_audio()
         self._connected_at = time.time()
         self._frames_this_session = 0
         self._stall_since = 0.0
@@ -1002,6 +1095,9 @@ class MainWindow(QMainWindow):
         self.log(f"手机端 App 版本：{getattr(info, 'app_ver', '') or '未知（1.5.0 之前的包）'}")
         self.serial = f"companion:{info.address}"
         self.device = Device(serial=self.serial, model=info.model or info.name)
+        self._set_tray_status(f"已连接 · {info.name}")
+        if getattr(self, "sms_page", None) is not None:
+            QTimer.singleShot(700, self.sms_page.reload)
         if getattr(self, "prefs_page", None) is not None and hasattr(self.prefs_page, "hd_panel"):
             self.prefs_page.hd_panel.apply_channel_limits("companion")
         self.set_page("cast")
@@ -1194,6 +1290,7 @@ class MainWindow(QMainWindow):
     # ============================================================== 手机相机
     def _on_idle_connected(self, info) -> None:
         self.log(f"手机端后台待命已就绪：{info.name}（{info.address}）")
+        self._set_tray_status(f"后台待命 · {info.name}")
         if not self._pending_camera:
             return
         facing = self._pending_camera
@@ -1366,6 +1463,7 @@ class MainWindow(QMainWindow):
         self.log(f"相机解码失败：{message}")
 
     def _on_companion_lost(self) -> None:
+        self._reset_phone_audio()
         self._pending_frames.clear()
         self._awaiting_stream_start = False
         if self.engine != "companion":
@@ -1380,6 +1478,7 @@ class MainWindow(QMainWindow):
         # 新手机已经接上时，旧连接晚到的断开信号不能把新会话拆掉
         if self.server.is_connected():
             return
+        self._set_tray_status("未连接")
         self._frame_timer.stop()
         had_frame = self._frames_this_session > 0
         lived = time.time() - (self._connected_at or time.time())
@@ -1742,6 +1841,12 @@ class MainWindow(QMainWindow):
         self.set_permission("audio", on)
 
     def set_audio_permission(self, on: bool) -> None:
+        if on:
+            local = getattr(self.cast_page, "row_play_phone", None)
+            if local is not None and local.switch.isChecked():
+                self._set_audio_switch(local, False)
+                if self.server.is_connected():
+                    self.server.set_phone_audio_local(False)
         self.set_permission("audio", on)
 
     def set_volume(self, value: int) -> None:
@@ -1993,6 +2098,100 @@ class MainWindow(QMainWindow):
         self.refresh_permission_ui()
         self.toast("水印已" + ("开启" if CFG.watermark.enabled else "关闭"), "ok")
 
+    # ------------------------------------------------------ 声音回传 / 路由
+    def _set_audio_switch(self, row, on: bool) -> None:
+        sw = getattr(row, "switch", None)
+        if sw is None:
+            return
+        sw.blockSignals(True)
+        sw.setChecked(bool(on))
+        sw.blockSignals(False)
+
+    def _phone_has(self, cap: str) -> bool:
+        caps = getattr(getattr(self.server, "info", None), "caps", "") or ""
+        return cap in [c.strip() for c in caps.split(",")]
+
+    def set_phone_speaker(self, on: bool) -> None:
+        """「手机作为扬声器」：把电脑系统声音实时送到手机扬声器。"""
+        row = getattr(self.cast_page, "row_speaker", None)
+        if on:
+            if not self.server.is_connected():
+                self._set_audio_switch(row, False)
+                self.toast("先连接手机，再打开「手机作为扬声器」", "warn")
+                return
+            if not self._phone_has("pc-audio"):
+                self._set_audio_switch(row, False)
+                self.toast("手机端版本过旧，装这一版配套 APK 后才能把电脑声音送到手机", "warn")
+                return
+            # 「在手机上播放」和电脑声音回传是两条相反的音频路由，不能同时开
+            local = getattr(self.cast_page, "row_play_phone", None)
+            if local is not None and local.switch.isChecked():
+                self._set_audio_switch(local, False)
+                self.server.set_phone_audio_local(False)
+            # 手机当扬声器时，手机自己那一路声音不该再回传到电脑，
+            # 否则电脑采集到的系统声里会混进手机声音，再从手机放出来绕一圈。
+            if CFG.perm("audio"):
+                self.set_permission("audio", False)
+            self.server.send_json({"t": "pc-audio", "on": True})
+            self.pc_audio.set_callback(lambda pcm: self.server.send_pc_audio(pcm))
+            if self.pc_audio.start():
+                self.log("手机作为扬声器：已开始采集电脑声音")
+                self.toast("电脑声音已送到手机", "ok")
+            else:
+                self._set_audio_switch(row, False)
+                self.server.send_json({"t": "pc-audio", "on": False})
+        else:
+            self.pc_audio.stop()
+            if self.server.is_connected():
+                self.server.send_json({"t": "pc-audio", "on": False})
+            self.log("手机作为扬声器：已停止")
+
+    def set_phone_audio_local(self, on: bool) -> None:
+        """「在手机上播放」：投屏时手机自己的声音留在手机，不送到电脑。"""
+        row = getattr(self.cast_page, "row_play_phone", None)
+        if on:
+            if not self.server.is_connected():
+                self._set_audio_switch(row, False)
+                self.toast("先连接手机，再打开「在手机上播放」", "warn")
+                return
+            if not self._phone_has("phone-audio"):
+                self._set_audio_switch(row, False)
+                self.toast("手机端版本过旧，装这一版配套 APK 后才能切换手机声音", "warn")
+                return
+            speaker = getattr(self.cast_page, "row_speaker", None)
+            if speaker is not None and speaker.switch.isChecked():
+                self.set_phone_speaker(False)
+                self._set_audio_switch(speaker, False)
+            self.server.set_phone_audio_local(True)
+            # 手机声音留在手机时，电脑这一路就没必要再放着同一份声音
+            if CFG.perm("audio"):
+                self.set_permission("audio", False)
+            self.log("在手机上播放：手机声音留在手机扬声器")
+            self.toast("手机声音改在手机上播放", "ok")
+        else:
+            if self.server.is_connected():
+                self.server.set_phone_audio_local(False)
+            self.log("在手机上播放：已关闭，手机声音回到电脑")
+
+    def _on_pc_audio_failed(self, msg: str) -> None:
+        self.pc_audio.stop()
+        self._set_audio_switch(getattr(self.cast_page, "row_speaker", None), False)
+        if self.server.is_connected():
+            self.server.send_json({"t": "pc-audio", "on": False})
+        self.log(f"手机作为扬声器失败：{msg}")
+        self.toast(msg, "err")
+
+    def _on_pc_audio_send_failed(self) -> None:
+        self.pc_audio.stop()
+        self._set_audio_switch(getattr(self.cast_page, "row_speaker", None), False)
+        self.log("手机作为扬声器：发送链路已断开")
+        self.toast("电脑声音送不到手机了，连接可能已断开", "err")
+
+    def _reset_phone_audio(self) -> None:
+        self.pc_audio.stop()
+        self._set_audio_switch(getattr(self.cast_page, "row_speaker", None), False)
+        self._set_audio_switch(getattr(self.cast_page, "row_play_phone", None), False)
+
     def set_permission(self, key: str, on: bool) -> None:
         CFG.set_perm(key, on)
         self.cast_page.refresh()
@@ -2137,6 +2336,10 @@ class MainWindow(QMainWindow):
         chip = getattr(self, "device_chip", None)
         if chip is None:
             return
+        if self.device and self.serial:
+            self._set_tray_status(f"已连接 · {self.device.model or self.device.serial}")
+        else:
+            self._set_tray_status("未连接")
         rec = None
         if self.device and self.serial:
             rec = next((r for r in CFG.history if r.serial == self.serial), None)
@@ -2219,13 +2422,15 @@ class MainWindow(QMainWindow):
         title, desc = self.TITLES.get(key, ("", ""))
         self.page_title.setText(title)
         self.page_desc.setText(desc)
-        # 设置页、消息页、照片页自带标题和完整布局，顶栏让位
-        self.topbar.setVisible(key not in ("prefs", "sms", "photos"))
+        # 设置页、消息页、通知页、照片页、文件传输页自带标题和完整布局，顶栏让位
+        self.topbar.setVisible(key not in ("prefs", "sms", "notif", "photos", "transfer"))
         for k, btn in self.nav_buttons.items():
             btn.setChecked(k == ("cast" if key == "pair" else key))
         self.pair_fab.set_active(key == "pair")
         if key == "sms":
             self.sms_page.reload()
+        elif key == "notif":
+            self.notif_page.refresh()
         elif key == "pair":
             self.pair_page.reload()
         elif key == "transfer":
@@ -2254,7 +2459,7 @@ class MainWindow(QMainWindow):
         menu.addAction("使用说明", self._open_readme)
         menu.addAction("关于MirrorDeck  " + VERSION, self._about)
         menu.addSeparator()
-        menu.addAction("退出", self.close)
+        menu.addAction("退出", self.quit_app)
         anchor = self.more_btn.mapToGlobal(QPoint(self.more_btn.width(), self.more_btn.height() + 6))
         menu.exec(QPoint(anchor.x() - menu.sizeHint().width(), anchor.y()))
 
@@ -2333,6 +2538,20 @@ class MainWindow(QMainWindow):
             )
 
     def closeEvent(self, e) -> None:
+        # 有托盘时右上角关闭只收起主窗口，投屏/手机连接都继续跑；
+        # 真正退出由托盘菜单或主菜单的「退出」触发。
+        if self._tray is not None and not self._really_quit:
+            e.ignore()
+            self.hide()
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                self._tray.showMessage(
+                    "MirrorDeck 还在后台",
+                    "主窗口已收进托盘；右键托盘图标可以退出。",
+                    QSystemTrayIcon.Information,
+                    4500,
+                )
+            return
         try:
             if self.recorder.running():
                 self.recorder.stop()
@@ -2342,6 +2561,7 @@ class MainWindow(QMainWindow):
             self.cam_decoder.stop()
             self.camera_window.finish()
             self.audio.stop()
+            self.pc_audio.stop()
             self.server.stop()
             self.picture.shutdown()
             self.hide_float_view()

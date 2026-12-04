@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -21,6 +22,7 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.Settings
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import org.json.JSONObject
 
@@ -212,6 +214,7 @@ object PhoneControls {
             "dnd" -> Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
             "notif" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            "ime" -> Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
             else -> Intent(Settings.ACTION_SETTINGS)
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -242,6 +245,38 @@ object PhoneControls {
         else JSONObject().put("ok", false).put("msg", "手机上没有正在输入的输入框")
     }
 
+    /** 电脑输入法通道：文字、退格、回车都交给当前 InputConnection。 */
+    fun imeText(ctx: Context, op: String, text: String, count: Int = 1): JSONObject {
+        val svc = MirrorImeService.instance
+            ?: return if (isImeSelected(ctx)) {
+                JSONObject().put("ok", false).put("need", "ime-focus")
+                    .put("msg", "先在手机上点一下输入框，让 MirrorDeck 输入法接管")
+            } else {
+                JSONObject().put("ok", false).put("need", "ime")
+                    .put("msg", "先在手机设置里启用并选中「MirrorDeck 输入法」")
+            }
+        return svc.handleRemote(op, text, count)
+    }
+
+    /** 给电脑端看输入法是否已启用/选中，以及当前输入框能不能写。 */
+    fun imeStatus(ctx: Context): JSONObject {
+        val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        val service = MirrorImeService::class.java.name
+        val enabled = imm.enabledInputMethodList.any {
+            it.packageName == ctx.packageName && it.serviceName == service
+        }
+        val selected = isImeSelected(ctx)
+        val svc = MirrorImeService.instance
+        return JSONObject().put("ok", true)
+            .put("active", selected)
+            .put("enabled", enabled)
+            .put("selected", selected)
+            .put("bound", svc != null)
+            .put("ready", svc?.hasTarget == true)
+            .put("password", svc?.targetIsPassword == true)
+            .put("target", svc?.targetPackage ?: "")
+    }
+
     fun openUrl(ctx: Context, url: String): JSONObject = runCatching {
         val i = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(i)
@@ -249,6 +284,15 @@ object PhoneControls {
     }.getOrElse { JSONObject().put("ok", false).put("msg", "打不开这个链接") }
 
     // ---------------------------------------------------------------- 小工具
+    private fun isImeSelected(ctx: Context): Boolean {
+        val raw = Settings.Secure.getString(
+            ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD
+        ).orEmpty()
+        val current = ComponentName.unflattenFromString(raw) ?: return false
+        return current.packageName == ctx.packageName &&
+            current.className == MirrorImeService::class.java.name
+    }
+
     private fun hasCamera(ctx: Context): Boolean =
         ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 

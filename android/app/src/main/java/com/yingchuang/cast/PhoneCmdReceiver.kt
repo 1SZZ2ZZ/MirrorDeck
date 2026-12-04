@@ -20,6 +20,13 @@ class PhoneCmdReceiver : BroadcastReceiver() {
                 "ring" -> PhoneControls.ring(ctx, on)
                 "settings" -> PhoneControls.openPanel(ctx, intent.getStringExtra("panel") ?: "")
                 "type" -> PhoneControls.typeText(intent.getStringExtra("text") ?: "")
+                "ime" -> PhoneControls.imeText(
+                    ctx,
+                    intent.getStringExtra("op") ?: "text",
+                    intent.getStringExtra("text") ?: "",
+                    intent.getIntExtra("count", 1),
+                )
+                "ime-status" -> PhoneControls.imeStatus(ctx)
                 "open" -> PhoneControls.openUrl(ctx, intent.getStringExtra("url") ?: "")
                 "stop-ring" -> PhoneControls.stopRing()
                 else -> Unit

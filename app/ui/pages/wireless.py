@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from ...core import logbook
 from ...core.pairing import lan_ip
-from ...paths import project_root
+from ...paths import VERSION, project_root
 from ...settings import CFG
 from .. import icons
 from ..qr import qr_pixmap
@@ -346,7 +346,7 @@ class PairPage(QWidget):
             self.app.toast("日志位置：" + logbook.path_str())
 
     def _install_help(self) -> None:
-        apk = project_root() / "dist" / "MirrorDeck-v1.6.4.apk"
+        apk = project_root() / "dist" / f"MirrorDeck-v{VERSION}.apk"
         if apk.exists():
             try:
                 os.system(f'explorer /select,"{apk}"')
@@ -354,7 +354,7 @@ class PairPage(QWidget):
                 return
             except Exception:
                 pass
-        self.app.toast("手机端安装包：Releases 页下载 MirrorDeck-v1.6.4.apk", "warn")
+        self.app.toast(f"手机端安装包：Releases 页下载 MirrorDeck-v{VERSION}.apk", "warn")
 
     # ------------------------------------------------------------- 二维码
     def reload(self) -> None:

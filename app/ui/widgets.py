@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from . import icons
 from .theme import (
     ACCENT,
+    ACCENT_HOVER,
     BORDER,
     BORDER2,
     CARD,
@@ -568,6 +569,24 @@ class EmptyState(QWidget):
                 b = QPushButton(text)
                 if i == 0:
                     b.setObjectName("Primary")
+                    b.setStyleSheet(
+                        f"QPushButton {{ background: {ACCENT}; border: 1px solid {ACCENT};"
+                        " border-radius: 9px; color: #211708; font-size: 12px;"
+                        " font-weight: 600; padding: 7px 17px; }"
+                        f"QPushButton:hover {{ background: {ACCENT_HOVER};"
+                        f" border-color: {ACCENT_HOVER}; }}"
+                        "QPushButton:pressed { background: #CE8F45; border-color: #CE8F45; }"
+                    )
+                else:
+                    b.setStyleSheet(
+                        "QPushButton { background: transparent; border: 1px solid #2E3845;"
+                        " border-radius: 9px; color: #C7D0DC; font-size: 12px;"
+                        " padding: 7px 17px; }"
+                        "QPushButton:hover { background: #171E27; border-color: #414D5E;"
+                        " color: #EEF2F7; }"
+                        "QPushButton:pressed { background: #10161D; }"
+                    )
+                b.setMinimumHeight(30)
                 b.setCursor(Qt.PointingHandCursor)
                 b.clicked.connect(cb)
                 row.addWidget(b)

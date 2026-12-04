@@ -1,5 +1,6 @@
 package com.yingchuang.cast
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.BatteryManager
@@ -34,8 +35,10 @@ class HomePage(act: MainActivity) : TabPage(act) {
     private val quick = ArrayList<LinearLayout>(3)
     private lateinit var permControl: LinearLayout
     private lateinit var permMedia: LinearLayout
+    private lateinit var permIme: LinearLayout
     private lateinit var permControlState: TextView
     private lateinit var permMediaState: TextView
+    private lateinit var permImeState: TextView
     private lateinit var floatSwitch: SwitchCompat
 
     private val handler = Handler(Looper.getMainLooper())
@@ -211,6 +214,13 @@ class HomePage(act: MainActivity) : TabPage(act) {
         permCard.addView(Ui.divider(act), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 1
         ).apply { leftMargin = Ui.dp(act, 38) })
+        permIme = permRow("电脑输入法", "在手机上用电脑键盘打字，需要启用 MirrorDeck 输入法") { st ->
+            permImeState = st
+        }.apply { setOnClickListener { openInputMethod() } }
+        permCard.addView(permIme)
+        permCard.addView(Ui.divider(act), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 1
+        ).apply { leftMargin = Ui.dp(act, 38) })
         permMedia = permRow("通知使用权", "电脑端显示手机视频进度、拖动跳转") { st ->
             permMediaState = st
         }.apply { setOnClickListener { openNotificationAccess() } }
@@ -382,6 +392,7 @@ class HomePage(act: MainActivity) : TabPage(act) {
         // 权限红点：每次回到页面都会重新判断
         paintPermission(permControl, permControlState, isAccessibilityOn())
         paintPermission(permMedia, permMediaState, isNotificationAccessOn())
+        paintImePermission()
 
         // 熄屏策略：投屏中且用户没允许熄屏，就保持常亮
         val p = PhonePrefs.of(act)
@@ -414,6 +425,44 @@ class HomePage(act: MainActivity) : TabPage(act) {
         return enabled.contains(act.packageName)
     }
 
+    private fun isImeEnabled(): Boolean {
+        val imm = act.getSystemService(Context.INPUT_METHOD_SERVICE)
+            as android.view.inputmethod.InputMethodManager
+        val service = MirrorImeService::class.java.name
+        return imm.enabledInputMethodList.any {
+            it.packageName == act.packageName && it.serviceName == service
+        }
+    }
+
+    private fun isImeSelected(): Boolean {
+        val raw = Settings.Secure.getString(
+            act.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD
+        ).orEmpty()
+        val current = ComponentName.unflattenFromString(raw) ?: return false
+        return current.packageName == act.packageName &&
+            current.className == MirrorImeService::class.java.name
+    }
+
+    private fun paintImePermission() {
+        val enabled = isImeEnabled()
+        val selected = isImeSelected()
+        permIme.getChildAt(0)?.let {
+            it.visibility = if (selected) View.GONE else View.VISIBLE
+        }
+        permImeState.text = when {
+            selected -> "已选中"
+            enabled -> "未选中"
+            else -> "未开启"
+        }
+        permImeState.setTextColor(
+            when {
+                selected -> Ui.OK
+                enabled -> Ui.WARN
+                else -> Ui.ERR
+            }
+        )
+    }
+
     // ------------------------------------------------------------------ 动作
     private fun doScreenshot() {
         val svc = CastService.instance
@@ -441,6 +490,21 @@ class HomePage(act: MainActivity) : TabPage(act) {
         runCatching { act.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             .onFailure { act.toast("请到 设置 → 无障碍 中手动开启") }
         act.toast("在列表中找到「MirrorDeck」并开启")
+    }
+
+    private fun openInputMethod() {
+        if (!isImeEnabled()) {
+            runCatching { act.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+                .onFailure { act.toast("请到 设置 → 系统 → 语言和输入法 中开启") }
+            act.toast("打开「MirrorDeck 输入法」开关")
+            return
+        }
+        runCatching {
+            val imm = act.getSystemService(Context.INPUT_METHOD_SERVICE)
+                as android.view.inputmethod.InputMethodManager
+            imm.showInputMethodPicker()
+        }.onFailure { act.toast("请到输入法选择器里选「MirrorDeck 输入法」") }
+        act.toast("选择「MirrorDeck 输入法」")
     }
 
     private fun openNotificationAccess() {
