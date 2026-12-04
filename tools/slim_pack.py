@@ -17,8 +17,9 @@ DROP = [
     # Qt 自带的翻译包（界面是中文写死的，不走 Qt 翻译）
     "PySide6/translations",
     # 已排除模块残留的 DLL
-    "PySide6/Qt6Network.dll",
-    "PySide6/Qt6Svg.dll",
+    # QtNetwork 是必需依赖：app/main.py 用 QLocalServer 做单实例，PyInstaller
+    # 不会因为“只是间接用到”就提示，删掉后双击直接 ImportError: QtNetwork。
+    # QtSvg 供图标/imageformats 插件读取 SVG，也保留。
     "PySide6/Qt6Pdf.dll",
     "PySide6/Qt6Qml.dll",
     "PySide6/Qt6Quick.dll",
@@ -29,7 +30,6 @@ DROP = [
     "PySide6/plugins/imageformats/qgif.dll",
     "PySide6/plugins/imageformats/qtiff.dll",
     "PySide6/plugins/imageformats/qwebp.dll",
-    "PySide6/plugins/imageformats/qsvg.dll",
     "PySide6/plugins/imageformats/qpdf.dll",
     "PySide6/plugins/imageformats/qavif.dll",
     "PySide6/plugins/imageformats/qjp2.dll",
