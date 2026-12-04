@@ -21,13 +21,13 @@
 
 > 两端版本号需一致（本次发行 **1.7.3**，Android `versionCode 36`）。Android 端包名 `com.yingchuang.cast`。
 
-![首页](docs/screenshots/10-home-window.png)
+![首页](docs/screenshots/10-home-window-v173.png)
 
 | 配对 | 画质设置 |
 | --- | --- |
-| ![配对](docs/screenshots/11-pair-window.png) | ![画质设置](docs/screenshots/12-settings-window.png) |
+| ![配对](docs/screenshots/11-pair-window-v173.png) | ![画质设置](docs/screenshots/12-settings-window-v173.png) |
 
-![通知页](docs/screenshots/14-notifications.png)
+![通知页](docs/screenshots/14-notifications-v173.png)
 
 ---
 
