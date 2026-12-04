@@ -154,11 +154,11 @@ class TransferPage(QWidget):
         rh = QHBoxLayout()
         rh.setSpacing(6)
         rh.addWidget(QLabel("手机"))
-        lh_path = ElidedLabel(REMOTE_DIR, color=TEXT3, size=11)
-        rh.addWidget(lh_path, 1)
-        ref2 = IconButton("refresh", "刷新手机目录", 26, 14)
-        ref2.clicked.connect(self.refresh_remote)
-        rh.addWidget(ref2)
+        self.remote_path = ElidedLabel(REMOTE_DIR, color=TEXT3, size=11)
+        rh.addWidget(self.remote_path, 1)
+        self.btn_refresh_remote = IconButton("refresh", "刷新手机目录", 26, 14)
+        self.btn_refresh_remote.clicked.connect(self.refresh_remote)
+        rh.addWidget(self.btn_refresh_remote)
         rl.addLayout(rh)
         self.remote_list = RemoteList(self)
         self.remote_list.setSelectionMode(QListWidget.ExtendedSelection)
@@ -214,12 +214,31 @@ class TransferPage(QWidget):
             self.local_list.set_empty_text("这个文件夹是空的\n把文件拖进窗口，或点右侧按钮发送")
         self.status.setText(f"{len(entries)} 个文件")
 
+    def _is_companion(self) -> bool:
+        dev = self.app.active_device()
+        return getattr(self.app, "engine", "") == "companion" or bool(
+            dev and getattr(dev, "serial", "").startswith("companion:")
+        )
+
     def refresh_remote(self) -> None:
         dev = self.app.active_device()
         self.remote_list.clear()
         if dev is None:
             self.remote_list.set_empty_text("设备未连接\n连上手机后可浏览 Download 目录")
             return
+        if self._is_companion():
+            # 伴侣通道用自定义 TCP 协议，serial 是 companion:ip，不能拿去做 adb -s。
+            # 手机端没有目录浏览协议，发送仍可用，落到手机「下载 / MirrorDeck」。
+            self.remote_path.setText("手机 · 下载/MirrorDeck")
+            self.remote_list.set_empty_text("伴侣通道不支持浏览手机目录\n发送文件会保存到手机「下载 / MirrorDeck」")
+            self.btn_download.setEnabled(False)
+            self.btn_refresh_remote.setEnabled(False)
+            self.status.setText("伴侣通道 · 可发送文件")
+            return
+        self.remote_path.setText(REMOTE_DIR)
+        self.btn_download.setEnabled(True)
+        self.btn_refresh_remote.setEnabled(True)
+        self.remote_list.set_empty_text("正在读取手机目录…")
         self.status.setText("读取手机目录…")
         self.app.async_call(
             lambda: self.app.adb.list_dir(dev.serial, REMOTE_DIR),
@@ -267,6 +286,9 @@ class TransferPage(QWidget):
         if dev is None:
             self.app.toast("设备未连接", "err")
             return
+        if self._is_companion():
+            self.app.toast("伴侣通道暂不支持从手机下载，请用数据线连接", "warn")
+            return
         remotes = [i.data(Qt.UserRole) for i in self.remote_list.selectedItems()]
         if not remotes:
             self.app.toast("先在右侧选中文件", "warn")
@@ -287,6 +309,9 @@ class TransferPage(QWidget):
         if dev is None:
             self.app.toast("设备未连接", "err")
             return None
+        if self._is_companion():
+            self.app.toast("伴侣通道暂不支持从手机取文件，请用数据线连接", "warn")
+            return None
         dest = Path(CFG.transfer_dir or default_transfer_dir())
         dest.mkdir(parents=True, exist_ok=True)
         target = dest / Path(remote).name
@@ -306,6 +331,19 @@ class TransferPage(QWidget):
         self._busy = True
         dest = Path(CFG.transfer_dir or default_transfer_dir())
         dest.mkdir(parents=True, exist_ok=True)
+
+        if self._is_companion():
+            # 扫码/附近的电脑走伴侣通道：上传走 PairingServer.send_file，
+            # 不能再把 companion:ip 塞给 adb，否则就是 unknown host service。
+            results = []
+            for path, direction in jobs:
+                if direction == "up":
+                    ok = bool(self.app.server.send_file(str(path)))
+                    results.append((f"↑ {path.name}", ok, "" if ok else "伴侣通道未连接"))
+                else:
+                    results.append((f"↓ {path.name}", False, "伴侣通道暂不支持下载"))
+            self._on_done(results)
+            return
 
         def work():
             results = []

@@ -369,10 +369,15 @@ class Adb:
         return items
 
     def push(self, serial: str, local: Path, remote_dir: str = "/sdcard/Download") -> tuple[bool, str]:
+        if serial.startswith("companion:"):
+            # 伴侣通道不是 adb 设备，硬塞给 adb -s 会报 unknown host service。
+            return False, "伴侣通道不支持 adb 文件传输"
         rc, out, err = self.run(["push", str(local), f"{remote_dir}/"], serial, timeout=1800)
         return rc == 0, (out + err).strip()
 
     def pull(self, serial: str, remote: str, local_dir: Path) -> tuple[bool, str]:
+        if serial.startswith("companion:"):
+            return False, "伴侣通道不支持 adb 文件传输"
         local_dir.mkdir(parents=True, exist_ok=True)
         rc, out, err = self.run(["pull", remote, str(local_dir)], serial, timeout=1800)
         return rc == 0, (out + err).strip()
