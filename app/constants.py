@@ -14,6 +14,7 @@ class Option:
 
 RESOLUTIONS: tuple[Option, ...] = (
     Option("native", "原生", "与手机屏幕 1:1，文字和字幕最锐利；USB 或 5GHz Wi-Fi 用这个。", True),
+    Option("4k", "4K", "真 4K：长边 3840 px（横屏 3840×2160，竖屏 2160×3840）；码率建议 50 Mbps，需要 5GHz Wi-Fi 或数据线。", False),
     Option("1080p", "1080p", "长边限制 1920 px。带宽吃紧时退这一档，文字会略软。", False),
     Option("720p", "720p", "长边限制 1280 px。网络一般或电脑配置较低时更稳，文字明显发软。", False),
     Option("480p", "480p", "长边限制 854 px。弱网、远程或只做监控示意时使用。", False),
@@ -21,7 +22,7 @@ RESOLUTIONS: tuple[Option, ...] = (
 )
 
 FRAMERATES: tuple[Option, ...] = (
-    Option(60, "60 fps", "画面最顺滑，适合游戏与视频；带宽与发热明显上升。", False),
+    Option(60, "60 fps", "画面最顺滑；CET-AL60 的硬件编码器实测封顶 60fps，60 就是这台机器的满帧。", False),
     Option(30, "30 fps", "日常操作、演示、办公的标准选择，动作与拖影平衡。", True),
     Option(24, "24 fps", "接近影视帧率，静态内容几乎无差别，带宽略低。", False),
     Option(15, "15 fps", "低带宽保底，仅适合看文档、读文字。", False),
@@ -73,8 +74,8 @@ PERMISSION_ITEMS: tuple[dict, ...] = (
     },
     {
         "key": "gallery",
-        "name": "相册访问",
-        "desc": "在电脑端浏览手机相册缩略图，选中后可传输到电脑。",
+        "name": "照片访问",
+        "desc": "在电脑端浏览手机照片缩略图，选中后可传输到电脑。",
     },
 )
 
@@ -107,6 +108,7 @@ SAFE_HD = {
 def max_side_of(resolution: str, custom_side: int = 1440) -> int:
     return {
         "native": 0,
+        "4k": 3840,
         "1080p": 1920,
         "720p": 1280,
         "480p": 854,
@@ -128,7 +130,7 @@ def estimate_storage(mbps: int, minutes: int = 60) -> float:
 
 def hd_summary(hd: dict) -> str:
     res = hd.get("resolution", "1080p")
-    res_label = res if res != "native" else "原生"
+    res_label = label_of(RESOLUTIONS, res)
     if res == "custom":
         res_label = f"{hd.get('custom_side', 1440)}p"
     return " · ".join(

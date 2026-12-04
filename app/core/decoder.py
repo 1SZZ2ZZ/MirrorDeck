@@ -24,7 +24,10 @@ from .cinema import CinemaConfig
 
 DEMUX = {"h264": "h264", "h265": "hevc", "av1": "av1"}
 
-MAX_QUEUE_BYTES = 6 * 1024 * 1024
+MAX_QUEUE_BYTES = 2 * 1024 * 1024
+# 队列里最多压 16 个访问单元：1080p60 下约 260ms，对齐参考项目的 250ms 最大滞后。
+# 只按字节限不够——静态画面 P 帧很小，2MB 能堆好几秒。
+MAX_QUEUE_FRAMES = 16
 STALL_SECONDS = 2.5
 MAX_RESTARTS = 40
 RESTART_GAP = 1.5
@@ -39,6 +42,7 @@ class StreamDecoder(QObject):
     failed = Signal(str)
     ready = Signal()
     stalled = Signal()
+    needs_keyframe = Signal()
     _frame_ready = Signal()
 
     def __init__(self, parent=None):
@@ -58,6 +62,12 @@ class StreamDecoder(QObject):
         self._restarts = 0
         self._last_restart = 0.0
         self._dropped = 0
+        # 丢过帧之后必须从关键帧重新接，不能把半截 GOP 喂给 ffmpeg：
+        # 缺 SPS/PPS 的 P 帧会让 ffmpeg 一直报 "non-existing PPS 0 referenced"，
+        # 画面看起来就是卡死，还会被误判成解码器无输出反复重启。
+        self._need_key = True
+        self._have_params = False
+        self._last_key_request = 0.0
         # 只保留“最新一帧”：界面来不及画时丢中间帧，而不是把队列越堆越长
         self._latest: QImage | None = None
         self._latest_lock = threading.Lock()
@@ -128,7 +138,7 @@ class StreamDecoder(QObject):
             return False
         self._w, self._h = int(width), int(height)
         self._codec = codec or "h264"
-        self._fps = max(5, min(60, fps or 30))
+        self._fps = max(5, min(90, fps or 30))
         fmt = DEMUX.get(self._codec, "h264")
         vf = self._vf()
         self._vf_extra = vf
@@ -169,6 +179,9 @@ class StreamDecoder(QObject):
         self._closed = False
         self._annexb = None
         self._tail = b""
+        self._need_key = True
+        self._have_params = False
+        self._last_key_request = 0.0
         self._last_frame = time.time()
         self._last_feed = time.time()
         self._last_restart = time.time()
@@ -179,11 +192,41 @@ class StreamDecoder(QObject):
         return True
 
     # ----------------------------------------------------------------- feed
+    @staticmethod
+    def _nal_types(buf: bytes) -> set[int]:
+        """扫 Annex-B 起始码，返回本包里出现的 NAL 类型。"""
+        out: set[int] = set()
+        i, n = 0, len(buf)
+        while i + 3 <= n:
+            if buf[i:i + 3] == b"\x00\x00\x01":
+                j = i + 3
+            elif i + 4 <= n and buf[i:i + 4] == b"\x00\x00\x00\x01":
+                j = i + 4
+            else:
+                i += 1
+                continue
+            if j < n:
+                out.add(buf[j] & 0x1F)
+            i = j
+        return out
+
+    def _is_sync(self, payload: bytes) -> bool:
+        types = self._nal_types(payload)
+        if self._codec == "h265":
+            if 33 in types or 34 in types:
+                self._have_params = True
+            return 19 in types or 20 in types
+        # AV1 的"关键帧"不在 Annex-B 语义里，交给 ffmpeg 自己判断
+        if self._codec == "av1":
+            return True
+        if 7 in types or 8 in types:
+            self._have_params = True
+        return 5 in types
+
     def feed(self, data: bytes) -> None:
         """只入队，不碰管道 —— 保证调用方（UI 线程）永远不阻塞。"""
         if not data or self._closed:
             return
-        self._last_feed = time.time()
         # 少数机型的 MediaCodec 输出的是长度前缀（AVCC）而不是 Annex-B 起始码，
         # 直接喂给 ffmpeg 的 h264 demuxer 会"认不出"并立刻退出。首包嗅一下再决定。
         if self._annexb is None and len(data) >= 4:
@@ -192,14 +235,44 @@ class StreamDecoder(QObject):
             data, self._tail = self._avcc_to_annexb(self._tail + data)
             if not data:
                 return
+        if self._need_key:
+            key = self._is_sync(data)
+            types = self._nal_types(data)
+            params = (33 in types or 34 in types) if self._codec == "h265" else (7 in types or 8 in types)
+            if not key or not self._have_params:
+                # 参数集单独一包时也要先送进去，否则后面的 IDR 仍然没有 PPS。
+                if params and not self._have_params:
+                    with self._cv:
+                        self._queue.append(data)
+                        self._queued_bytes += len(data)
+                        self._cv.notify()
+                now = time.time()
+                if now - self._last_key_request > 1.0:
+                    self._last_key_request = now
+                    self.needs_keyframe.emit()
+                return
+            self._need_key = False
+        self._last_feed = time.time()
         payload = data
+        overflow = False
         with self._cv:
             self._queue.append(payload)
             self._queued_bytes += len(payload)
-            while self._queued_bytes > MAX_QUEUE_BYTES and len(self._queue) > 1:
+            while (self._queued_bytes > MAX_QUEUE_BYTES or len(self._queue) > MAX_QUEUE_FRAMES) \
+                    and len(self._queue) > 1:
                 self._queued_bytes -= len(self._queue.popleft())
                 self._dropped += 1
+                overflow = True
+            if overflow:
+                # 队列已经压到 250ms 左右：整队清空，等手机补关键帧。
+                # 只丢队首会留下没有 SPS/PPS 的 P 帧，ffmpeg 会永久报 PPS 缺失。
+                self._queue.clear()
+                self._queued_bytes = 0
+                self._need_key = True
             self._cv.notify()
+        if overflow:
+            self.needs_keyframe.emit()
+
 
     @staticmethod
     def _avcc_to_annexb(buf: bytes) -> tuple[bytes, bytes]:

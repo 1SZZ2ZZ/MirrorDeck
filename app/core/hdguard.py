@@ -16,9 +16,11 @@ from ..settings import HDConfig
 # 局域网 Wi-Fi 上 50 Mbps 会在几秒内把手机侧的发送缓冲顶满，随后整条会话僵死。
 CHANNEL_MAX_MBPS = 50
 
-# 编码器的像素吞吐预算：1080p60 ≈ 1.24 亿像素/秒（预算放在 1.3 亿，刚好放行 1080p60），超过这个量级中端机型就开始掉帧、
-# 编码器 configure 失败的概率也明显上升。
+# 编码器的像素吞吐预算：1080p60 ≈ 1.24 亿像素/秒。
+# scrcpy/ADB 走本机数据线，预算放宽到 6 亿，允许 4K60 和原生 90Hz；
+# 伴侣通道仍然保守，避免 Wi-Fi 被顶死。
 PIXEL_BUDGET = 260_000_000
+PIXEL_BUDGET_ADB = 600_000_000
 
 
 def channel_of(engine: str | None) -> str:
@@ -57,14 +59,43 @@ def clamp_hd(
         out.bitrate_mbps = CHANNEL_MAX_MBPS
 
     w, h = _size(out, native)
+    budget = PIXEL_BUDGET_ADB if channel == "adb" else PIXEL_BUDGET
+
+    # 高帧率先保帧率、再保清晰度：这台 CET-AL60 在 1080p/原生尺寸跑 60fps 时，
+    # 华为编码器会直接抛 MediaCodec IllegalStateException，画面瞬间卡死。
+    # 实测长边 1600 px（约 900p）60fps 能稳定出帧，所以高帧率统一收在这个档。
+    if out.fps >= 60 and max(w, h) > 1600:
+        notes.append(
+            f"{w}×{h} 在 {out.fps}fps 下编码器会卡死，已改用 1600px 长边（约 900p）保帧率"
+        )
+        out.resolution = "custom"
+        out.custom_side = 1600
+        w, h = _size(out, native)
+
     pixels = w * h
-    if pixels * out.fps > PIXEL_BUDGET:
-        target = 30 if out.fps > 30 else 24
-        if pixels * target > PIXEL_BUDGET:
-            target = 24
-        if target != out.fps:
-            notes.append(f"{w}×{h} 跑不动 {out.fps}fps，已按 {target}fps 发送")
-            out.fps = target
+    if pixels * out.fps > budget:
+        if out.fps >= 60:
+            # 仍超预算：优先降分辨率，保住用户要的 60fps。
+            for res, rw, rh in (
+                ("1080p", 1920, 1080),
+                ("720p", 1280, 720),
+                ("480p", 854, 480),
+            ):
+                if rw * rh * out.fps <= budget:
+                    notes.append(
+                        f"{w}×{h} 放不下 {out.fps}fps，已改用 {res}（{out.fps}fps）"
+                    )
+                    out.resolution = res
+                    w, h = rw, rh
+                    break
+        pixels = w * h
+        if pixels * out.fps > budget:
+            target = 30 if out.fps > 30 else 24
+            if pixels * target > budget:
+                target = 24
+            if target != out.fps:
+                notes.append(f"{w}×{h} 跑不动 {out.fps}fps，已按 {target}fps 发送")
+                out.fps = target
 
     return out, notes
 

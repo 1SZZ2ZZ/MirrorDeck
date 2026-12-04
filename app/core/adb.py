@@ -279,13 +279,23 @@ class Adb:
         rows = self._query(
             serial,
             "content://media/external/images/media",
-            ["_id", "_display_name", "_size", "date_modified", "mime_type", "_data"],
+            [
+                "_id",
+                "_display_name",
+                "_size",
+                "date_modified",
+                "mime_type",
+                "_data",
+                "bucket_id",
+                "bucket_display_name",
+            ],
             sort="date_modified DESC",
             limit=limit,
         )
         items: list[PhotoItem] = []
         for r in rows:
             try:
+                bucket = str(r.get("bucket_display_name") or "").strip() or "手机照片"
                 items.append(
                     PhotoItem(
                         id=str(r.get("_id", "")),
@@ -294,6 +304,10 @@ class Adb:
                         date=int(r.get("date_modified", "0") or 0),
                         mime=str(r.get("mime_type", "image/jpeg")),
                         path=str(r.get("_data", "")),
+                        extra={
+                            "bucket_id": str(r.get("bucket_id") or ""),
+                            "bucket": bucket,
+                        },
                     )
                 )
             except ValueError:

@@ -151,6 +151,7 @@ class Config:
         self.float_window: bool = True
         self.auto_reconnect: bool = True
         self.notify_toast: bool = True
+        self.notify_rules: dict[str, str] = {}
         self.last_serial: str = ""
         self.show_stats: bool = True
         self.load()
@@ -191,6 +192,13 @@ class Config:
         self.float_window = bool(raw.get("float_window", True))
         self.auto_reconnect = bool(raw.get("auto_reconnect", True))
         self.notify_toast = bool(raw.get("notify_toast", True))
+        rules = raw.get("notify_rules", {})
+        if isinstance(rules, dict):
+            self.notify_rules = {
+                str(k): str(v)
+                for k, v in rules.items()
+                if k and str(v) in ("show", "quiet", "hidden")
+            }
         self.last_serial = str(raw.get("last_serial", "") or "")
         self.show_stats = bool(raw.get("show_stats", True))
 
@@ -212,6 +220,7 @@ class Config:
             "float_window": self.float_window,
             "auto_reconnect": self.auto_reconnect,
             "notify_toast": self.notify_toast,
+            "notify_rules": self.notify_rules,
             "last_serial": self.last_serial,
             "show_stats": self.show_stats,
         }

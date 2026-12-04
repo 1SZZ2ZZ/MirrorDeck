@@ -39,18 +39,23 @@ from ..core import logbook
 from ..core import notify
 from ..core import appicons
 from ..core import wintoast
+from ..core import winclip
 from ..core.adb import ADB, Device
 from ..core.async_task import AsyncBridge
 from ..core.audio_out import AudioPlayer
 from ..core.cinema import DENOISE_LABELS, FILL_LABELS, KeepAwake
 from ..core.decoder import StreamDecoder
+from ..core.docscan import save_scanned
 from ..core.pairing import PairServer
 from ..core.playback import AdbPlayback
 from ..core.recorder import FrameRecorder, draw_watermark, record_path, save_snapshot
 from ..core.scrcpy_session import ScrcpySession, WindowEmbedder
+from ..paths import default_transfer_dir
 from ..paths import VERSION, config_path, project_root
-from ..settings import CFG, HDConfig
+from ..settings import CFG, DeviceRecord, HDConfig
+from .device_menu import DeviceChip, DeviceMenu
 from . import icons
+from .camera_window import CameraWindow
 from .float_view import FloatView
 from .pages.cast import CastPage
 from .pages.messages import SmsPage
@@ -195,14 +200,14 @@ class StatusPill(QFrame):
 class MainWindow(QMainWindow):
     PAGES = (
         ("cast", "首页", "home"),
-        ("sms", "短信", "chat"),
-        ("photos", "相册", "image"),
+        ("sms", "消息", "chat"),
+        ("photos", "照片", "image"),
     )
     TITLES = {
         "cast": ("屏幕投送", "把手机画面与声音实时送到这台电脑"),
         "pair": ("连接手机", "手机扫码，或从「附近的电脑」里点这台电脑"),
-        "sms": ("短信", "在电脑上查看与复制手机短信"),
-        "photos": ("相册", "浏览手机照片并传输到电脑"),
+        "sms": ("消息", "在电脑上查看与复制手机短信"),
+        "photos": ("照片", "浏览手机照片并传输到电脑"),
         "transfer": ("文件传输", "电脑与手机互传文件，拖进窗口即可发送"),
         "prefs": ("设置", "权限、水印、已配对设备与组件"),
     }
@@ -220,6 +225,27 @@ class MainWindow(QMainWindow):
         self.server = PairServer(self)
         self.server.display_name = CFG.pc_name
         self.decoder = StreamDecoder(self)
+        self.cam_decoder = StreamDecoder(self)
+        # 手机端编码器可能比它的 "start" 消息先吐出几帧（含 SPS/PPS）。
+        # 解码器还没按最终尺寸起来时先把这些帧压住，等 start 到了再按顺序喂，
+        # 否则首包被丢掉，只能等下一个关键帧，表现就是"刚连上静止一两秒"。
+        self._pending_frames: list[bytes] = []
+        self._awaiting_stream_start = False
+        self.camera_window = CameraWindow(self)
+        self._camera_on = False
+        self._camera_busy = False
+        self._pending_camera = ""
+        self._pending_camera_scan = False
+        self._pending_camera_timer = QTimer(self)
+        self._pending_camera_timer.setSingleShot(True)
+        self._pending_camera_timer.timeout.connect(self._on_pending_camera_timeout)
+        # 剪贴板变更信号可能是在 Windows OLE 的输入同步回调里发出的，
+        # 这时马上读剪贴板会触发 RPC_E_CANTCALLOUT_ININPUTSYNCCALL（0x8001010d）直接闪退。
+        # 延后到事件循环里再读，既避开重入，也能把连续几次变更合并成一次发送。
+        self._clip_timer = QTimer(self)
+        self._clip_timer.setSingleShot(True)
+        self._clip_timer.setInterval(120)
+        self._clip_timer.timeout.connect(self._push_pc_clipboard)
         self.audio = AudioPlayer(self)
         self.recorder = FrameRecorder(self)
         self.bridge = AsyncBridge(self)
@@ -235,6 +261,7 @@ class MainWindow(QMainWindow):
         self._rec_timer.timeout.connect(self._record_tick)
         self._session_title = ""
         self._last_clip = ""
+        self._last_control_hint = 0.0
         self._await_first_frame = 0.0
         self._connected_at = 0.0
         self._frames_this_session = 0
@@ -244,7 +271,7 @@ class MainWindow(QMainWindow):
         self.playback: AdbPlayback | None = None
         self._media_busy = False
         self._media_timer = QTimer(self)
-        self._media_timer.setInterval(2000)
+        self._media_timer.setInterval(3000)
         self._media_timer.timeout.connect(self._media_tick)
         self._frame_timer = QTimer(self)
         self._frame_timer.setInterval(1000)
@@ -255,8 +282,14 @@ class MainWindow(QMainWindow):
 
         self._clamp_hd = _clamp
         self._native_size: tuple[int, int] | None = None
-        # 兜底基准先按出厂值算，等真的出过画面再更新成当前配置
-        self._hd_good = HDConfig()
+        # 启动先把上次存的画质过一遍护栏：4K60/原生90 这类组合会让手机编码器
+        # 在第一帧就卡死，必须在建窗口之前降成能跑的 1600px 高帧率档。
+        safe, _ = self._clamp_hd(CFG.hd, "adb", self._native_size)
+        CFG.hd = safe
+        CFG.save()
+        # 兜底基准用刚过完护栏的配置，不能再用出厂 4K30：
+        # 否则 60 档第一次没出画面会被“回退”回 4K30，下次连接又撞卡死。
+        self._hd_good = replace(CFG.hd)
         self._hd_pending = False
         self._hd_fallback_used = False
         self._hd_guard = QTimer(self)
@@ -266,7 +299,7 @@ class MainWindow(QMainWindow):
         # 链路健康：手机还在发心跳、画面却不来了（切 4K、播受保护内容、编码器卡住），
         # 以前是画面定住、日志一行没有，只能靠用户猜。现在能自己发现、自己拉一把。
         self._health_timer = QTimer(self)
-        self._health_timer.setInterval(1000)
+        self._health_timer.setInterval(2000)
         self._health_timer.timeout.connect(self._check_stream_health)
         self._stall_since = 0.0
         self._stall_pokes = 0
@@ -277,7 +310,12 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._wire_engine()
         self._apply_dark_titlebar()
-        QGuiApplication.clipboard().dataChanged.connect(self._on_pc_clipboard)
+        # 不用 Qt 的 clipboard().dataChanged：它走 OLE，复制时偶尔会在输入同步回调里
+        # 抛 0x8001010d 把整个进程带走。改成 Win32 轮询，慢半拍但不会闪退。
+        self._clip_poll = QTimer(self)
+        self._clip_poll.setInterval(900)
+        self._clip_poll.timeout.connect(self._push_pc_clipboard)
+        self._clip_poll.start()
 
         self._poll = QTimer(self)
         self._poll.setInterval(5000)
@@ -289,22 +327,23 @@ class MainWindow(QMainWindow):
         self._screen_aspect = 0.0
         self._screen_busy = False
         self._screen_timer = QTimer(self)
-        self._screen_timer.setInterval(1200)
+        self._screen_timer.setInterval(2400)
         self._screen_timer.timeout.connect(self._poll_screen)
 
         # 手机通知：伴侣通道是手机主动推，USB 通道没有推送口，只能定时问一次
         self._notif_timer = QTimer(self)
-        self._notif_timer.setInterval(4000)
+        self._notif_timer.setInterval(8000)
         self._notif_timer.timeout.connect(self._poll_notifications)
         self._notif_busy = False
         self._notif_seen: dict[str, tuple] = {}
         self._notif_dumped = False
 
-        # Windows 系统通知：手机来消息时也弹到通知中心（点一下把窗口叫回来）
-        self._toast_ready = wintoast.init(str(project_root() / "app" / "assets" / "mti-cast.ico"))
+        # Windows 系统通知：WinRT 的 Toast 会在这台机器的 OLE 输入同步上下文里
+        # 抛 0x8001010d（RPC_E_CANTCALLOUT_ININPUTSYNCCALL），Python 侧接不住，
+        # 整个进程会直接消失。先走 QSystemTrayIcon 的原生气泡，连接稳定优先。
+        self._toast_ready = False
         self._toast_device = ""
         self._tray: QSystemTrayIcon | None = None
-        wintoast.signals.activated.connect(self._on_toast_clicked)
 
         QTimer.singleShot(400, self.poll_devices)
         QTimer.singleShot(600, self._boot_server)
@@ -339,6 +378,12 @@ class MainWindow(QMainWindow):
             self.nav_buttons[key] = nb
             nl.addWidget(nb, 0, Qt.AlignHCenter)
         nl.addStretch(1)
+
+        # 参考项目导航栏底部：当前设备圆片 → 配对新设备 + → 设置。
+        self.device_chip = DeviceChip()
+        self.device_chip.clicked.connect(self.open_device_menu)
+        nl.addWidget(self.device_chip, 0, Qt.AlignHCenter)
+        nl.addSpacing(8)
 
         self.pair_fab = PairFab()
         self.pair_fab.clicked.connect(self.open_pairing)
@@ -422,6 +467,7 @@ class MainWindow(QMainWindow):
 
         self.toast_widget = Toast(self)
         self.set_page("cast")
+        self._sync_device_chip()
 
         QShortcut(QKeySequence("Ctrl+S"), self, self.snapshot)
         QShortcut(QKeySequence("Ctrl+R"), self, self.toggle_record)
@@ -451,10 +497,19 @@ class MainWindow(QMainWindow):
         self.scrcpy.log.connect(self.cast_page.append_log)
         self.scrcpy.stopped.connect(self._on_scrcpy_stopped)
         self.scrcpy.stats.connect(lambda fps: self.cast_page.set_stats(fps=fps))
-        self.server.video_frame.connect(self.decoder.feed)
+        self.server.video_frame.connect(self._on_video_frame)
+        self.server.camera_frame.connect(self.cam_decoder.feed)
+        self.server.camera_state.connect(self._on_camera_state)
+        self.camera_window.stop_requested.connect(self.stop_phone_camera)
+        self.camera_window.switch_requested.connect(self.switch_phone_camera)
+        self.camera_window.captured.connect(self._on_camera_capture)
+        self.cam_decoder.frame.connect(self.camera_window.set_frame)
+        self.cam_decoder.failed.connect(self._on_camera_decode_error)
         self.server.audio_frame.connect(self.audio.feed)
         self.server.client_connected.connect(self._on_companion)
         self.server.client_disconnected.connect(self._on_companion_lost)
+        # 手机端后台待命：只用来发手机控制，不改投屏状态
+        self.server.idle_connected.connect(self._on_idle_connected)
         self.server.log.connect(self.pair_page.append_log)
         self.server.log.connect(lambda m: logbook.write("pair", m))
         self.server.client_connected.connect(lambda info: logbook.write(
@@ -468,6 +523,7 @@ class MainWindow(QMainWindow):
         self.decoder.failed.connect(lambda m: self.toast(m, "err"))
         self.decoder.failed.connect(lambda m: logbook.write("decode", m))
         self.decoder.stalled.connect(self._on_decoder_stalled)
+        self.decoder.needs_keyframe.connect(self._request_video_keyframe)
         self.audio.failed.connect(lambda m: self.log(m))
         self.recorder.failed.connect(lambda m: self.toast(m, "err"))
         self.recorder.finished.connect(self._on_record_done)
@@ -542,11 +598,23 @@ class MainWindow(QMainWindow):
             return
         if self.engine:
             self.disconnect_device(silent=True)
+        # 启动连接也走一遍护栏：上次存的 4K60/原生90 不能原样扔给编码器，
+        # 否则一上来就是 MediaCodec 卡死，用户连设置页都进不去。
+        safe, _notes = self._clamp_hd(CFG.hd, "adb", self._native_size)
+        CFG.hd = safe
+        CFG.save()
         cfg = CFG.hd.to_dict()
         side = max_side_of(cfg["resolution"], cfg.get("custom_side", 1440))
         title = f"MirrorDeck-{serial.replace(':', '_')}-{int(time.time())}"
         self._session_title = title
-        ok, err = self.scrcpy.start(serial, cfg, CFG.permissions, side, title)
+        ok, err = self.scrcpy.start(
+            serial,
+            cfg,
+            CFG.permissions,
+            side,
+            title,
+            borderless=CFG.embed_window,
+        )
         if not ok:
             self.toast(f"启动投屏失败：{err}", "err")
             return
@@ -563,7 +631,11 @@ class MainWindow(QMainWindow):
         self.set_page("cast")
         self.cast_page.set_connected(True, serial, "正在建立画面…", kind)
         self.picture.sync_look()
-        self.picture.open_for(serial)
+        if CFG.embed_window:
+            self.picture.open_for(serial)
+        else:
+            # 独立画面窗口由 scrcpy 自己打开；不要再盖一层空的 Qt 画面窗。
+            self.picture.shutdown()
         self.pill.set_state("正在投屏", OK, True)
         self.connect_btn.setText("断开")
         try:
@@ -583,7 +655,7 @@ class MainWindow(QMainWindow):
         if self.engine != "adb" or not self.scrcpy.running():
             return
         if not CFG.embed_window:
-            self.picture.canvas.set_placeholder("画面窗口已独立打开\n可拖动到任意位置，或在设置中重试内嵌")
+            self.picture.shutdown()
             return
         host = self.picture.canvas.set_embed_host()
         # 原生分辨率启动比 1080p 慢：手机要先建 2400p 编码器、PC 再建 D3D 纹理，
@@ -598,7 +670,7 @@ class MainWindow(QMainWindow):
                 self.log(f"画面窗口还没出现，再等一轮（第 {self._embed_tries} 次）")
                 QTimer.singleShot(2500, lambda: self._try_embed(self._session_title))
                 return
-            self.picture.canvas.set_placeholder("画面窗口已独立打开\n可拖动到任意位置，或在设置中重试内嵌")
+            self.picture.shutdown()
             self.toast("未能内嵌画面窗口，已使用独立窗口", "warn")
             return
         self._embed_tries = 0
@@ -622,6 +694,7 @@ class MainWindow(QMainWindow):
             if self.serial != serial or not size:
                 return
             w, h = size
+            self._native_size = (int(w), int(h))
             a = w / max(1, h)
             if abs(a - self._screen_aspect) < 0.02:
                 return
@@ -650,6 +723,7 @@ class MainWindow(QMainWindow):
             self.cast_page.set_stats(battery=info.get("battery", ""))
             CFG.touch_device(serial, name, "wifi" if ":" in serial else "usb", model, serial.split(":")[0] if ":" in serial else "")
             self.prefs_page.refresh_history()
+            self._sync_device_chip()
 
         self.bridge.call(lambda: self.adb.device_info(serial), done, lambda m: None)
 
@@ -659,6 +733,13 @@ class MainWindow(QMainWindow):
         quick = time.time() - getattr(self, "_connect_ts", 0) < 6
         self.log(f"投屏进程结束（code={code}）")
         self._reset_connection()
+        # 投屏失败时主窗口可能还藏在画面窗后面；一定要把它放回来，
+        # 否则用户看到的是“App 没反应/窗口消失”，而不是一条错误提示。
+        self.picture.shutdown()
+        if not self.isVisible():
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
         if quick:
             self.toast("连接没有建立起来：请检查手机上的 USB 调试授权，或改用扫码连接", "err")
         elif code not in (0, 1):
@@ -702,6 +783,7 @@ class MainWindow(QMainWindow):
         self.engine = ""
         self.device = None
         self.serial = ""
+        self._sync_device_chip()
         self.hide_float_view()
         self.cast_page.set_connected(False)
         self.pill.set_state("未连接", TEXT3)
@@ -800,6 +882,9 @@ class MainWindow(QMainWindow):
         if backfill or quiet or not CFG.notify_toast:
             return
         app = str(item.get("app") or "通知").strip()
+        pkg = str(item.get("pkg") or "")
+        if str(getattr(CFG, "notify_rules", {}).get(pkg, "show") or "show") != "show":
+            return
         self._toast_device = self._phone_label()
         icon = appicons.cached(str(item.get("pkg") or ""))
         icon_path = str(icon) if icon is not None else ""
@@ -816,7 +901,9 @@ class MainWindow(QMainWindow):
             if not ok:
                 self._toast_ready = False
         if not ok:
-            self._balloon(title or app, text or app)
+            # 托盘气泡在 Windows 上也走 Shell 通知链路，偶尔会在 OLE 输入同步
+            # 回调里抛 0x8001010d。这里宁可不弹系统通知，也不让主线程被 COM 打崩。
+            self.toast(f"{app} · {title or text}", "plain")
 
     def _balloon(self, title: str, body: str) -> None:
         """WinRT 不可用时的兜底：走托盘气泡，Windows 一样收进通知中心。"""
@@ -836,9 +923,14 @@ class MainWindow(QMainWindow):
 
     def test_toast(self) -> None:
         """设置页的「发一条测试通知」。"""
-        ok = wintoast.test() if self._toast_ready else False
+        ok = False
+        if self._toast_ready:
+            try:
+                ok = wintoast.test()
+            except Exception:
+                ok = False
         if not ok:
-            self._balloon("通知已接通", "手机来消息时会像这样弹在右下角")
+            self.toast("通知已接通，手机来消息时会在这里提示", "ok")
         self.toast("已发一条测试通知，看右下角", "ok")
 
 
@@ -872,6 +964,20 @@ class MainWindow(QMainWindow):
             lambda _m: self.cast_page.clear_icon_pending(pkgs),
         )
 
+    def _expected_stream_size(self, native: tuple[int, int]) -> tuple[int, int]:
+        """按手机端 computeOutSize 的同一规则算首帧尺寸。"""
+        w, h = native
+        if CFG.hd.resolution == "native" or w <= 0 or h <= 0:
+            return w, h
+        long_side = max_side_of(CFG.hd.resolution, CFG.hd.custom_side)
+        if not long_side:
+            return w, h
+        scale = long_side / max(w, h)
+        return (
+            max(2, int(w * scale) // 2 * 2),
+            max(2, int(h * scale) // 2 * 2),
+        )
+
     # ========================================================== 伴侣通道
     def _on_companion(self, info) -> None:
         self._connected_at = time.time()
@@ -883,6 +989,12 @@ class MainWindow(QMainWindow):
         self._beat_lost = False
         self._health_timer.start()
         self.engine = "companion"
+        # 刚连上时不要立刻把电脑剪贴板推过去：那是用户之前复制的内容，可能很私密。
+        # 先把当前内容作为基线，只有连上之后新复制的才同步。
+        try:
+            self._last_clip = winclip.get_text() if winclip.available() else ""
+        except Exception:
+            self._last_clip = ""
         self._stop_notif_watch()
         self._notif_seen = {}
         self._media_timer.stop()
@@ -907,15 +1019,15 @@ class MainWindow(QMainWindow):
             pass
         self.connect_btn.clicked.connect(self.disconnect_device)
         self.decoder.reset_restarts()
-        if info.width and info.height:
-            self._native_size = (int(info.width), int(info.height))
-            self.decoder.set_cinema(CFG.cinema)
-            self.decoder.start(info.width, info.height, info.codec, CFG.hd.fps)
-            self.log(f"解码器已启动：{info.width}×{info.height} · {info.codec}")
-        else:
-            self.log("手机没有上报画面尺寸，等第一个关键帧再启动解码器")
+        self._pending_frames.clear()
+        self._awaiting_stream_start = True
+        conn_native = (
+            (int(info.width), int(info.height))
+            if info.width and info.height
+            else self._native_size
+        )
         # 连上先按通道上限收一遍参数，避免上次存下的"拉满"配置一上来就把链路顶死
-        safe, notes = self._clamp_hd(CFG.hd, "companion", self._native_size)
+        safe, notes = self._clamp_hd(CFG.hd, "companion", conn_native)
         if safe != CFG.hd:
             CFG.hd = safe
             CFG.save()
@@ -924,22 +1036,47 @@ class MainWindow(QMainWindow):
             self.cast_page.refresh()
             for n in notes:
                 self.log(f"画质已收窄：{n}")
+        # 真 4K 至少给到 50 Mbps，否则 3840 长边只有 24 Mbps，画面会糊成“假 4K”。
+        if CFG.hd.resolution == "4k" and CFG.hd.bitrate_mbps < 50:
+            CFG.hd = replace(CFG.hd, bitrate_mbps=50)
+            CFG.save()
+            self.prefs_page.hd_panel.sync_from_cfg()
+            self.log("4K 码率已提升到 50 Mbps")
         self._hd_good = replace(CFG.hd)
+        # 配置越早下发越好：手机端在拿到录屏授权后会等这份配置再起第一个编码器。
+        self.server.send_config(CFG.hd.to_dict())
+        self.server.send_cinema(CFG.cinema.to_dict())
+        if info.width and info.height:
+            native = (int(info.width), int(info.height))
+            self._native_size = native
+            # 不能拿手机屏幕尺寸当解码尺寸：手机会按清晰度档位先缩放再编码。
+            # 这里按同一套规则算出手机真正要输出的尺寸，让解码器和第一帧对齐，
+            # 避免"先用屏幕尺寸起解码器、收到 start 又重建"造成首连静止。
+            w, h = self._expected_stream_size(native)
+            self.decoder.set_cinema(CFG.cinema)
+            self.decoder.start(w, h, info.codec, CFG.hd.fps)
+            self.log(f"解码器已启动：{w}×{h} · {info.codec}")
+        else:
+            self.log("手机没有上报画面尺寸，等第一个关键帧再启动解码器")
         self._hd_pending = False
         self._hd_fallback_used = False
         if CFG.perm("audio"):
             self.audio.start(1.0 if not CFG.cinema.audio_independent else CFG.audio_volume / 100.0)
-        self.server.send_config(CFG.hd.to_dict())
-        self.server.send_cinema(CFG.cinema.to_dict())
         self.picture.sync_look()
         self.picture.open_for(info.name)
         self._apply_keep_awake()
         CFG.touch_device(self.serial, info.name, "companion", info.model, info.address)
         self.prefs_page.refresh_history()
+        self._sync_device_chip()
         self.toast("手机已连接，等待画面…", "ok")
         self._await_first_frame = time.time()
         self._frame_timer.start()
         # 画面已经有独立窗口，不再自动叠一个悬浮小窗（设置里仍可手动打开）
+
+    def _request_video_keyframe(self) -> None:
+        """PC 端解码队列压满时，让手机补一个关键帧，而不是继续丢帧黑屏。"""
+        if self.engine == "companion" and self.server.is_connected():
+            self.server.send_json({"t": "keyframe"})
 
     def _on_decoder_stalled(self) -> None:
         if self.engine == "companion":
@@ -983,7 +1120,9 @@ class MainWindow(QMainWindow):
         self._beat_lost = False
 
         # ② 画面回来了：把提示撤掉
-        if video_age < 3.0:
+        # 静态画面时编码器本来就可能不再吐包（不是所有机型都支持重复上一帧），
+        # 阈值放长到 10 秒，别把“没变化”误判成“卡死”反复重启编码器。
+        if video_age < 10.0:
             if self._stall_since:
                 self.log("画面恢复")
             self._stall_since = 0.0
@@ -993,19 +1132,18 @@ class MainWindow(QMainWindow):
             self._notice("")
             return
 
-        # ③ 心跳在、画面不来：采集/编码卡住了。先让手机重启一次编码器，
-        #    还不行就明说（4K 受保护画面录不了，或者播放器把编码器占死了）。
+        # ③ 心跳在、画面 10 秒不来：采集/编码可能真卡住了。只重启一次编码器。
         if not self._stall_since:
             self._stall_since = now
             self.log(f"手机端 {video_age:.1f} 秒没有画面（心跳正常），准备重启它的编码器")
-        if self._stall_pokes < 2 and now - self._stall_last_poke > 4.0:
+        if self._stall_pokes < 1 and now - self._stall_last_poke > 1.0:
             self._stall_pokes += 1
             self._stall_last_poke = now
-            self._notice("手机端画面停住了，正在让它重启编码…")
-            self.server.send_json({"t": "reboot-encoder"})
-            self.log(f"已请求手机重启编码器（第 {self._stall_pokes} 次）")
+            self._notice("手机端画面停住了，正在让它补关键帧…")
+            self.server.send_json({"t": "keyframe"})
+            self.log("已请求手机补一个关键帧")
             return
-        if video_age > 12 and not self._stall_dead:
+        if video_age > 22 and not self._stall_dead:
             self._stall_dead = True
             self._notice("画面一直没回来：多半是 4K / 受保护内容录不了，试着切回 1080p 或关掉 HDR")
             self.log("重启编码器后仍无画面：4K、HDR 或版权保护画面（DRM）无法被录屏")
@@ -1053,7 +1191,183 @@ class MainWindow(QMainWindow):
             self.toast("连上了但没有画面，点「断开」后重新扫码试试", "warn")
 
 
+    # ============================================================== 手机相机
+    def _on_idle_connected(self, info) -> None:
+        self.log(f"手机端后台待命已就绪：{info.name}（{info.address}）")
+        if not self._pending_camera:
+            return
+        facing = self._pending_camera
+        scan = self._pending_camera_scan
+        self._pending_camera = ""
+        self._pending_camera_scan = False
+        self._pending_camera_timer.stop()
+        # 给 PairServer 一点时间把 info.idle 落稳，再发相机指令
+        QTimer.singleShot(250, lambda: self.start_phone_camera(facing, scan=scan))
+
+    def _on_pending_camera_timeout(self) -> None:
+        if not self._pending_camera:
+            return
+        self._pending_camera = ""
+        self._pending_camera_scan = False
+        self.toast("手机没有重新连上，点「连接设备」扫码后再试相机", "err")
+
+    def start_phone_camera(self, facing: str = "back", scan: bool = False) -> None:
+        """让手机在后台上开摄像头，画面走同一条连接送到这台电脑。
+
+        scan=True 时窗口变成文档扫描取景：多一个「拍下文档」按钮，电脑端自动
+        裁边、透视拉平、增强后保存到照片保存目录。
+        """
+        if self._camera_busy:
+            return
+        if not self.server.is_connected():
+            self.toast("手机端 App 没连上，先在「连接手机」里扫码连一次", "err")
+            return
+        facing = "front" if facing == "front" else "back"
+        if not getattr(self.server.info, "idle", False):
+            # 正在投屏：相机会推不了，直接停掉投屏让后台待命接回来，
+            # 用户点在「接续相机」上时想要的就是相机画面，不该再让他手动断一次。
+            self._pending_camera = facing
+            self._pending_camera_scan = bool(scan)
+            self.toast("已停止投屏，正在切换到手机相机…")
+            self.disconnect_device(silent=True)
+            self._pending_camera_timer.start(12000)
+            return
+        self._camera_busy = True
+        self.camera_window.set_scan_mode(scan)
+        self.camera_window.set_status(
+            "正在启动手机相机…", "手机会在后台打开摄像头，不会跳到前台"
+        )
+        self.camera_window.show()
+        self.camera_window.raise_()
+        self.camera_window.activateWindow()
+
+        def run():
+            return self.server.request("phone", 10.0, act="camera", on=True, facing=facing)
+
+        def ok(msg) -> None:
+            self._camera_busy = False
+            if msg.get("ok"):
+                self.camera_window.set_status("相机已启动，等待画面…")
+                self.log(f"手机相机已启动（{facing}）")
+                return
+            need = msg.get("need")
+            hint = "手机已弹出相机授权，点「允许」后再点一次" if need == "camera" else ""
+            self.camera_window.set_status(
+                str(msg.get("msg") or "手机没有打开相机"), hint, error=True
+            )
+            self.log(f"手机相机启动失败：{msg.get('msg') or msg}")
+
+        def err(message: str) -> None:
+            self._camera_busy = False
+            self.camera_window.set_status(f"手机没响应：{message}", "", error=True)
+            self.log(f"手机相机启动失败：{message}")
+
+        self.bridge.call(run, ok, err)
+
+    def switch_phone_camera(self) -> None:
+        if not self.server.is_connected():
+            self.toast("手机端 App 没连上", "err")
+            return
+        if not getattr(self.server.info, "idle", False):
+            self.toast("正在投屏，先断开投屏再用手机相机", "warn")
+            return
+        facing = "front" if self.camera_window._facing == "back" else "back"
+        self.camera_window.set_status(
+            f"正在切到{'前置' if facing == 'front' else '后置'}摄像头…"
+        )
+
+        def run():
+            return self.server.request("phone", 10.0, act="camera", on=True, facing=facing)
+
+        def ok(msg) -> None:
+            if not msg.get("ok"):
+                msg_text = str(msg.get("msg") or "切换失败")
+                self.camera_window.set_status(msg_text, "", error=True)
+                return
+            self.log(f"手机相机切到{'前置' if facing == 'front' else '后置'}")
+
+        self.bridge.call(run, ok, lambda m: self.camera_window.set_status(
+            f"切换失败：{m}", "", error=True
+        ))
+
+    def stop_phone_camera(self) -> None:
+        """用户点停止或关窗口：先通知手机收相机，再停本地解码。"""
+        self.cam_decoder.stop()
+        self.camera_window.finish()
+        self.camera_window.set_scan_mode(False)
+        if not self.server.is_connected():
+            return
+
+        def run():
+            return self.server.request("phone", 6.0, act="camera", on=False)
+
+        self.bridge.call(run, lambda _m: None, lambda _m: None)
+        self.log("手机相机已停止")
+
+    def _on_camera_capture(self, img) -> None:
+        """扫描窗口按下快门：电脑端裁边/拉平/增强，保存到照片保存目录。"""
+        dest = Path(CFG.transfer_dir or default_transfer_dir())
+        name = time.strftime("scan-%Y%m%d-%H%M%S.jpg")
+        target = dest / name
+        self.camera_window.set_status("正在生成扫描件…", "自动裁边 · 拉平 · 增强")
+
+        def work():
+            return save_scanned(img, target)
+
+        def done(result) -> None:
+            path, size = result
+            self.camera_window.capture_done(
+                f"扫描件已保存：{path.name}", f"{path} · {size[0]}×{size[1]}"
+            )
+            self.toast(f"扫描件已保存到 {path}", "ok")
+            self.log(f"扫描文档已保存：{path} · {size[0]}×{size[1]}")
+
+        def fail(message: str) -> None:
+            self.camera_window.capture_done("扫描保存失败", message)
+            self.toast(f"扫描保存失败：{message}", "err")
+
+        self.bridge.call(work, done, fail)
+
+    def _on_camera_state(self, msg: dict) -> None:
+        state = str(msg.get("state", ""))
+        if state in ("on", "switch"):
+            w = int(msg.get("w", 0) or 0)
+            h = int(msg.get("h", 0) or 0)
+            rot = int(msg.get("rot", 0) or 0)
+            facing = str(msg.get("facing", "back"))
+            same = (
+                self.cam_decoder.running()
+                and getattr(self.cam_decoder, "_w", 0) == w
+                and getattr(self.cam_decoder, "_h", 0) == h
+            )
+            if not same:
+                self.cam_decoder.start(w, h, "h264", 30)
+            self._camera_on = True
+            self.camera_window.begin(w, h, rot, facing)
+            self.log(f"手机相机画面已接入：{w}×{h} · 旋转 {rot}° · {facing}")
+        elif state == "error":
+            self._camera_on = False
+            self.cam_decoder.stop()
+            self.camera_window.set_status(
+                str(msg.get("msg") or "手机相机启动失败"),
+                "授权后回电脑再点一次「接续相机」",
+                error=True,
+            )
+            self.log(f"手机相机出错：{msg.get('msg')}")
+        elif state == "off":
+            if self._camera_on:
+                self.log("手机相机已断开")
+            self._camera_on = False
+            self.cam_decoder.stop()
+            self.camera_window.finish()
+
+    def _on_camera_decode_error(self, message: str) -> None:
+        self.camera_window.set_status(message, "解码器没起来，请看日志", error=True)
+        self.log(f"相机解码失败：{message}")
+
     def _on_companion_lost(self) -> None:
+        self._pending_frames.clear()
+        self._awaiting_stream_start = False
         if self.engine != "companion":
             return
         self._health_timer.stop()
@@ -1112,6 +1426,11 @@ class MainWindow(QMainWindow):
             self.toast(f"手机刚连上就断开了：{reason}。请看手机上的提示，或点「复制日志」发我", "err")
         elif had_frame:
             self.log("手机已断开")
+        # 投屏时主窗口藏起来了；断开后把主界面放回来，别让用户以为电脑端退了。
+        if not self.isVisible():
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
 
     def _bump_badge(self, key: str) -> None:
         self._badges[key] = self._badges.get(key, 0) + 1
@@ -1147,7 +1466,12 @@ class MainWindow(QMainWindow):
                     self._bump_badge("photos")
             return
         if kind == "control-hint":
-            # 手机端没开无障碍：电脑上直接说清楚，别让人对着画面乱点
+            # 手机端没开无障碍：电脑上直接说清楚，别让人对着画面乱点。
+            # 手指每碰一下手机会发一条，这里去重，避免托盘气泡把主线程 COM 打崩。
+            now = time.monotonic()
+            if now - self._last_control_hint < 8.0:
+                return
+            self._last_control_hint = now
             self.toast("手机没开「反向控制」：到手机系统设置 → 无障碍 → MirrorDeck，打开后立即生效", "warn")
             self.log("反向控制不可用：手机端未开启无障碍服务")
             return
@@ -1155,7 +1479,9 @@ class MainWindow(QMainWindow):
             text = str(msg.get("text", ""))
             if text and CFG.perm("clipboard"):
                 self._last_clip = text
-                QGuiApplication.clipboard().setText(text)
+                # 不在这里直接碰系统剪贴板：这条消息可能刚好落在 OLE 回调里，
+                # 延后到事件循环稳定后再写，避免 RPC_E_CANTCALLOUT_ININPUTSYNCCALL 闪退。
+                QTimer.singleShot(150, lambda t=text: self._apply_phone_clip(t))
                 self.log("剪贴板已从手机同步")
         elif kind == "start":
             # 手机端重新起了编码器（改了清晰度、或服务被重建）
@@ -1164,8 +1490,10 @@ class MainWindow(QMainWindow):
             codec = str(msg.get("codec") or "h264")
             if self.engine != "companion":
                 return
+            self._awaiting_stream_start = False
             if width and height:
-                self._native_size = (width, height)
+                # _native_size 保留手机屏幕原生尺寸，别被缩放后的编码尺寸覆盖，
+                # 否则下一次按“原生”算出来的目标会越缩越小。
                 same_size = (width, height) == (
                     getattr(self.decoder, "_w", 0),
                     getattr(self.decoder, "_h", 0),
@@ -1173,9 +1501,11 @@ class MainWindow(QMainWindow):
                 same_codec = codec == (getattr(self.decoder, "_codec", "h264") or "h264")
                 if same_size and same_codec and self.decoder.running():
                     # 尺寸和编码都没变就别重启解码器，重启会白掉一两秒
+                    self._flush_pending_frames()
                     return
                 self.decoder.reset_restarts()
                 self.decoder.start(width, height, codec, CFG.hd.fps)
+                self._flush_pending_frames()
                 if self.float_view is not None and self.float_view.isVisible():
                     # 转屏后窗口按新的宽高比重新摆一下，不然横屏画面挤在竖窗口里
                     self.float_view.reset_auto_size()
@@ -1199,6 +1529,26 @@ class MainWindow(QMainWindow):
                 self.toast(text, "warn")
             else:
                 self.log(text)
+
+    def _on_video_frame(self, data: bytes) -> None:
+        """手机端 "start" 之前的帧先压住：等解码器按最终尺寸起来再按顺序喂。"""
+        if self._awaiting_stream_start:
+            if len(self._pending_frames) < 120:
+                self._pending_frames.append(data)
+            return
+        if self.decoder.running():
+            self.decoder.feed(data)
+            return
+        if self.engine == "companion" and len(self._pending_frames) < 120:
+            self._pending_frames.append(data)
+
+    def _flush_pending_frames(self) -> None:
+        if not self._pending_frames:
+            return
+        frames = self._pending_frames
+        self._pending_frames = []
+        for data in frames:
+            self.decoder.feed(data)
 
     def _on_frame(self) -> None:
         self._frames_this_session += 1
@@ -1271,10 +1621,33 @@ class MainWindow(QMainWindow):
     def _on_float_hidden(self) -> None:
         self.log("画面窗口已收起，主界面继续投屏")
 
+    def _apply_phone_clip(self, text: str) -> None:
+        if not text or text == self._last_clip:
+            return
+        self._last_clip = text
+        try:
+            if winclip.available() and winclip.set_text(text):
+                return
+            QGuiApplication.clipboard().setText(text)
+        except Exception:
+            pass
+
     def _on_pc_clipboard(self) -> None:
         if self.engine != "companion" or not CFG.perm("clipboard"):
             return
-        text = QGuiApplication.clipboard().text()
+        # 只登记“有变化”，真正读剪贴板放到 120ms 后，避开 OLE 输入同步回调。
+        self._clip_timer.start()
+
+    def _push_pc_clipboard(self) -> None:
+        if self.engine != "companion" or not CFG.perm("clipboard"):
+            return
+        try:
+            if winclip.available():
+                text = winclip.get_text()
+            else:
+                text = QGuiApplication.clipboard().text()
+        except Exception:
+            return
         if not text or text == self._last_clip:
             return
         self._last_clip = text
@@ -1442,8 +1815,18 @@ class MainWindow(QMainWindow):
         self.picture.sync_look()
         self.picture.open_for()
         self.picture.enter_cinema()
+        # 画面窗没起来时别把主界面也藏了，否则进程还在、用户却什么都看不到。
+        QTimer.singleShot(700, self._verify_picture_visible)
         self.hide()
         self._apply_keep_awake()
+
+    def _verify_picture_visible(self) -> None:
+        if self._cinema_mode and not self.picture.isVisible():
+            self._cinema_mode = False
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            self.toast("画面窗口没起来，已回到主界面", "warn")
 
     def exit_cinema(self) -> None:
         if not self._cinema_mode:
@@ -1723,6 +2106,92 @@ class MainWindow(QMainWindow):
         self.toast("配对历史已清空")
 
     # ------------------------------------------------------------ 界面
+    def _device_menu_records(self) -> list[DeviceRecord]:
+        current: DeviceRecord | None = None
+        if self.device and self.serial:
+            current = next((r for r in CFG.history if r.serial == self.serial), None)
+            if current is None:
+                current = DeviceRecord(
+                    name=self.device.model or self.serial,
+                    serial=self.serial,
+                    kind="wifi" if ":" in self.serial else "usb",
+                    model=self.device.model or "",
+                )
+        # 同一台手机可能同时留下 Wi-Fi ADB 和伴侣通道两条记录，
+        # 菜单按「IP/型号」只保留一条，且当前连接的那条排第一。
+        records: list[DeviceRecord] = []
+        seen: set[tuple[str, str]] = set()
+        source = ([current] if current is not None else []) + list(CFG.history)
+        for r in source:
+            if not getattr(r, "serial", ""):
+                continue
+            key = (r.ip or r.serial, r.model or r.name)
+            if key in seen:
+                continue
+            seen.add(key)
+            records.append(r)
+        return records
+
+    def _sync_device_chip(self) -> None:
+        """当前设备优先；无连接时保留最近一次设备，但显示为离线。"""
+        chip = getattr(self, "device_chip", None)
+        if chip is None:
+            return
+        rec = None
+        if self.device and self.serial:
+            rec = next((r for r in CFG.history if r.serial == self.serial), None)
+            if rec is None:
+                rec = DeviceRecord(
+                    name=self.device.model or self.serial,
+                    serial=self.serial,
+                    kind="wifi" if ":" in self.serial else "usb",
+                    model=self.device.model or "",
+                )
+        elif CFG.history:
+            rec = CFG.history[0]
+        if rec is None:
+            chip.set_device("未连接", False)
+            return
+        title = rec.model or rec.name or "设备"
+        chip.set_device(title, bool(self.engine and self.serial == rec.serial))
+
+    def open_device_menu(self) -> None:
+        menu = getattr(self, "_device_menu", None)
+        try:
+            if menu is None:
+                menu = DeviceMenu(self.centralWidget())
+                menu.set_anchor_widget(self.pair_fab)
+                menu.picked.connect(self._pick_device)
+                menu.pair_requested.connect(self.open_pairing)
+                menu.closed.connect(lambda: self.device_chip.set_active(False))
+                self._device_menu = menu
+        except RuntimeError:
+            menu = DeviceMenu(self.centralWidget())
+            menu.set_anchor_widget(self.pair_fab)
+            menu.picked.connect(self._pick_device)
+            menu.pair_requested.connect(self.open_pairing)
+            menu.closed.connect(lambda: self.device_chip.set_active(False))
+            self._device_menu = menu
+        self.device_chip.set_active(True)
+        selected = self.serial or (CFG.history[0].serial if CFG.history else "")
+        menu.open_for(
+            self._device_menu_records(),
+            selected,
+            self.serial if self.engine else "",
+        )
+
+    def _pick_device(self, rec: DeviceRecord) -> None:
+        if rec.serial and rec.serial == self.serial and self.engine:
+            return
+        if rec.kind == "companion":
+            self.toast("这台设备上次是手机伴侣连接，请在手机上打开 MirrorDeck 后再试", "warn")
+            return
+        if not rec.serial:
+            self.open_pairing()
+            return
+        self.set_page("cast")
+        self.connect_serial(rec.serial, "wifi" if ":" in rec.serial else "usb")
+
     def open_pairing(self) -> None:
         """参考项目那颗「+」的行为：在首页上压一层，弹配对卡。"""
         from .pair_sheet import PairSheet
@@ -1750,13 +2219,13 @@ class MainWindow(QMainWindow):
         title, desc = self.TITLES.get(key, ("", ""))
         self.page_title.setText(title)
         self.page_desc.setText(desc)
+        # 设置页、消息页、照片页自带标题和完整布局，顶栏让位
+        self.topbar.setVisible(key not in ("prefs", "sms", "photos"))
         for k, btn in self.nav_buttons.items():
             btn.setChecked(k == ("cast" if key == "pair" else key))
         self.pair_fab.set_active(key == "pair")
         if key == "sms":
             self.sms_page.reload()
-        elif key == "photos":
-            self.photos_page.reload()
         elif key == "pair":
             self.pair_page.reload()
         elif key == "transfer":
@@ -1841,7 +2310,13 @@ class MainWindow(QMainWindow):
         logbook.write("cast", text)
 
     def copy_text(self, text: str, message: str = "已复制") -> None:
-        QGuiApplication.clipboard().setText(text)
+        # 和手机剪贴板一样走 Win32：Qt 的 clipboard() 在 OLE 输入同步回调里
+        # 会抛 0x8001010d，点“复制”时偶发整个 App 闪退。
+        try:
+            if not (winclip.available() and winclip.set_text(text)):
+                QGuiApplication.clipboard().setText(text)
+        except Exception:
+            pass
         self.toast(message, "ok")
 
     def async_call(self, fn, on_done=None, on_error=None) -> None:
@@ -1864,6 +2339,8 @@ class MainWindow(QMainWindow):
             self.embedder.detach()
             self.scrcpy.stop()
             self.decoder.stop()
+            self.cam_decoder.stop()
+            self.camera_window.finish()
             self.audio.stop()
             self.server.stop()
             self.picture.shutdown()

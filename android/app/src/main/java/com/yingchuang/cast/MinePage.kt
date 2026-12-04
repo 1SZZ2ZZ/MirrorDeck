@@ -233,9 +233,26 @@ class MinePage(act: MainActivity) : TabPage(act) {
         healthHost.removeAllViews()
         val rows = listOf(
             HealthRow("无障碍 · 反向控制", "用来在电脑上点手机", hasAccessibility()) { openAccessibility() },
+            HealthRow("相机 · 手电筒", "电脑上开关手机手电筒", granted(android.Manifest.permission.CAMERA)) {
+                PermissionActivity.requestCamera(act)
+            },
+            HealthRow("勿扰权限", "电脑上开关勿扰", dndAccess()) { openPanel("dnd") },
+            HealthRow("通知使用权", "读播放进度、跳转通知设置", notifAccess()) { openPanel("notif") },
             HealthRow("短信读取", "同步会话和验证码", granted(android.Manifest.permission.READ_SMS)) { openAppDetail() },
             HealthRow("照片和视频", "读取相册缩略图", granted(mediaPermission())) { openAppDetail() },
             HealthRow("通知", "投屏时显示控制条", notificationsOn()) { openAppDetail() },
+            HealthRow(
+                "后台待命",
+                "App 不用打开，电脑也能控制手机",
+                BridgeService.running && batteryOk()
+            ) {
+                if (!BridgeService.running) {
+                    BridgeService.start(act)
+                    act.toast("后台待命已开启")
+                } else {
+                    requestBattery()
+                }
+            },
         )
         for ((i, r) in rows.withIndex()) {
             healthHost.addView(healthRow(r.label, r.sub, r.on, r.jump))
@@ -278,6 +295,37 @@ class MinePage(act: MainActivity) : TabPage(act) {
 
     private fun notificationsOn(): Boolean =
         if (Build.VERSION.SDK_INT >= 33) granted("android.permission.POST_NOTIFICATIONS") else true
+
+    private fun dndAccess(): Boolean = runCatching {
+        val nm = act.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        nm.isNotificationPolicyAccessGranted
+    }.getOrDefault(false)
+
+    private fun notifAccess(): Boolean {
+        val flat = Settings.Secure.getString(act.contentResolver, "enabled_notification_listeners") ?: ""
+        return flat.split(':').any { it.contains(act.packageName) }
+    }
+
+    private fun openPanel(panel: String) {
+        if (!PhoneControls.openPanel(act, panel)) act.toast("打开系统设置失败")
+    }
+
+    private fun batteryOk(): Boolean = runCatching {
+        val pm = act.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        pm.isIgnoringBatteryOptimizations(act.packageName)
+    }.getOrDefault(false)
+
+    /** 国产 ROM 不进「电池不优化」名单，后台待命活不过几分钟。 */
+    private fun requestBattery() {
+        runCatching {
+            act.startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${act.packageName}")
+                )
+            )
+        }.onFailure { openAppDetail() }
+    }
 
     private fun hasAccessibility(): Boolean = runCatching {
         val on = Settings.Secure.getString(

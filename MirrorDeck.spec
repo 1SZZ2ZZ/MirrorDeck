@@ -40,7 +40,6 @@ datas.append((str(ROOT / "app" / "ui" / "assets"), "app/ui/assets"))
 datas.append((str(ROOT / "app" / "assets"), "app/assets"))
 
 excludes = [
-    "PySide6.QtNetwork",
     "PySide6.QtQml",
     "PySide6.QtQuick",
     "PySide6.QtQuickWidgets",
@@ -69,8 +68,6 @@ excludes = [
     "numpy",
     "setuptools",
     "pip",
-    "PIL",
-    "Pillow",
 ]
 
 a = Analysis(

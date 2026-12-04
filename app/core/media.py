@@ -68,6 +68,7 @@ class CompanionMedia:
                         size=int(r.get("size", 0) or 0),
                         date=int(r.get("date", 0) or 0),
                         mime=str(r.get("mime") or "image/jpeg"),
+                        extra={"bucket": str(r.get("album") or r.get("bucket") or "手机照片")},
                     )
                 )
             except (TypeError, ValueError):

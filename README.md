@@ -13,12 +13,12 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.6.9.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.9/MirrorDeck-Setup-v1.6.9.exe) | 安装包，27.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Android 8.0+ | [`MirrorDeck-v1.6.9.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.6.9/MirrorDeck-v1.6.9.apk) | 手机端安装包，6.8 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.7.1.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.1/MirrorDeck-Setup-v1.7.1.exe) | 安装包，29.6 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Android 8.0+ | [`MirrorDeck-v1.7.1.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.1/MirrorDeck-v1.7.1.apk) | 手机端安装包，6.8 MB |
 
 免安装版：运行 `build_pc.bat` 生成的 `dist\pc\MirrorDeck\` 是 onedir 目录，整个拷走双击 `MirrorDeck.exe` 即可用。
 
-> 两端版本号需一致（当前 **1.6.9**）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（当前 **1.7.1**）。Android 端包名 `com.yingchuang.cast`。
 
 ![首页](docs/screenshots/01-cast.png)
 
@@ -29,6 +29,28 @@
 ---
 
 ## 更新日志
+
+### v1.7.1 — 通知面板重做，消息/照片补上加载态
+
+- **通知选项面板重做**：复制、三段开关、完成按钮全部改成自绘胶囊，统一圆角、间距和悬停/按下状态，不再在 Windows 下退化成方角描边。
+- **通知历史页**：保留单条复制、按应用设置和清空，首页通知卡右上角可直接进入。
+- **消息页加载遮罩**：刚连上手机、读取短信期间先显示加载态，数据回来后再展示会话，不再先闪一帧空列表。
+- **照片页加载遮罩**：相册索引和网格加载完成前不再露出空网格；保留相册切换、选择、拍照、扫描文档和传输工具栏。
+- **其他修正**：首页设备入口、断开按钮位置、投屏统计和画面窗口行为继续收尾。
+
+### v1.7.0 — 手机控制接上真实执行与权限
+
+- **伴侣通道新增 `phone` 指令集**：电脑端首页的「手机控制」不再只是摆设，手电筒、勿扰、响铃、跳系统设置、远程打字都真正在手机上执行。
+- **手电筒**：走 CameraManager 真开真关；没给相机权限时，手机会自动弹出授权框（不用切到前台）。
+- **勿扰**：有「勿扰权限」就直接切换；没有就自动跳到该权限页，授权后即可用。
+- **查找手机**：手机上以闹钟音量循环响铃 + 振动 30 秒，再点一次停止。
+- **Wi-Fi / 蓝牙 / 热点**：有 ADB 数据线时仍用 `svc` 直接开关；纯无线时按 Android 限制跳对应系统面板。
+- **在手机上输入**：没有数据线时走无障碍服务把文字直接写进当前输入框。
+- **我的 → 权限体检**：新增「相机 · 手电筒」「勿扰权限」「通知使用权」三项，缺哪项点一下就能去开。
+- **手机端后台待命**：打开过一次 App 后常驻前台服务（并在开机时自启），不投屏、App 切后台或被划掉也保持一条到电脑的轻量连接，电脑端的手机控制不用先把 App 调到前台；投屏开始时让位给投屏服务，结束后自动接回。权限体检新增「后台待命」，可一键把 App 加进电池不优化名单。
+- **接续相机 / 手机作为摄像头**：首页两张相机卡真正打通。点一下手机就在后台用 Camera2 采集、硬编 H.264（720p，最高 4 Mbps），画面走同一条连接送到电脑单独窗口，可切前后摄、可随时停止；手机不用停留在相机页面，熄屏也能继续推流。
+- **画质新增 4K 档**：分辨率顺序为「原生 → 4K（长边 2160）→ 1080p → 720p → 480p」，给不想吃满原生带宽、又嫌 1080p 不够清晰的场景一个中间档；切到 4K 时码率不足 24 Mbps 会自动抬到 24。
+- **画面窗口随手关**：关闭「手机画面」窗口只收起画面，投屏、声音、反向控制都继续；回首页点「投屏」即可重新打开，不用重连。
 
 ### v1.6.9 — 手机作为摄像头换成参考项目的摄像机图标
 
@@ -692,8 +714,8 @@ build-apk.bat
 
 | 命令 | 作用 |
 | --- | --- |
-| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（86.7 MB）+ `dist\MirrorDeck-PC-v1.6.7.zip`（36.3 MB） |
-| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.6.9.exe`（27.2 MB） |
+| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（97.5 MB）+ `dist\MirrorDeck-PC-v1.7.1.zip`（39.8 MB） |
+| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.7.1.exe`（29.6 MB） |
 | `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传两个安装包；加 `-DryRun` 只看计划不动远程 |
 
 发版前把版本号改在两处：`app/paths.py` 的 `VERSION` 与 `android/app/build.gradle.kts` 的 `versionName`，

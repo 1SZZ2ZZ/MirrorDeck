@@ -32,7 +32,7 @@ class VideoCanvas(QWidget):
         self._fill = "smart"
         self._subtitle_safe = True
         # 纯黑边：全屏看片时上下左右不要虚化环境光，就是干净的黑
-        self._pure_black = False
+        self._pure_black = True
         self._bare = False
         self._frame_seq = 0
         self._bd: QImage | None = None
@@ -42,7 +42,9 @@ class VideoCanvas(QWidget):
         self._paint_src: QRectF | None = None
         # 自动裁掉手机端自带的黑边（播放器自己的左右/上下留边），
         # 不裁的话竖屏手机看横屏视频时，画面两侧会一直挂着两条黑杠。
-        self._trim_on = False
+        # 默认就自动裁黑边：片源本身左右带黑边时（手机横屏播放器很常见），
+        # 不裁的话电脑上会一直挂着两条黑杠；用户不想裁时再手动关。
+        self._trim_on = True
         self._trim = (0.0, 0.0, 0.0, 0.0)
         self._trim_hist: list[tuple] = []
         self._trim_frame = -1
@@ -54,6 +56,9 @@ class VideoCanvas(QWidget):
         self._trim_locked = False
         self._trim_lock_at = 0
         self._trim_wait = 0
+        # 只认真实画面：加载页/纯黑屏不能拿来定黑边，否则会把“没有画面”当成
+        # “没有黑边”钉死，等真正的片源出来又要等它重新量。
+        self._content_seen = False
         # 定档后连续几次都量出不一样的裁切量，说明画面换了形态（进播放器全屏、切横屏片子），
         # 这时必须松档重量，不然整场都挂着两条黑杠
         self._trim_drift = 0
@@ -111,6 +116,7 @@ class VideoCanvas(QWidget):
             self._trim_lock_at = self._frame_seq + 90
             self._trim_wait = 0
             self._trim_drift = 0
+            self._content_seen = False
             self._bd = None
         self._frame = image
         self._frame_seq += 1
@@ -153,6 +159,7 @@ class VideoCanvas(QWidget):
         self._trim_lock_at = self._frame_seq + 60
         self._trim_wait = 0
         self._trim_drift = 0
+        self._content_seen = False
         self._bd = None
         self.update()
 
@@ -181,7 +188,7 @@ class VideoCanvas(QWidget):
             return self._trim
         self._trim_seq = self._frame_seq
         img = self._frame
-        tw = 160
+        tw = 320
         th = max(8, int(tw * img.height() / max(1, img.width())))
         small = img.scaled(tw, th, Qt.IgnoreAspectRatio, Qt.FastTransformation)
         small = small.convertToFormat(QImage.Format_RGB32)
@@ -210,21 +217,38 @@ class VideoCanvas(QWidget):
                 k += 1
             if not k:
                 return 0.0
-            # 多裁一格：最后那一格往往是“半黑半亮”，不吃掉会在边上留一条细黑线
-            return min((k + 1) / n, cap)
+            # 按实际黑边宽度裁，不再多裁一格：多裁会把画面比例裁窄，
+            # 等比放进 16:9 窗口时又会在两边补出新的细黑边。
+            return min(k / n, cap)
 
-        # 整幅接近全黑（黑屏、没起播）就别裁了；暗场景交给下面的「边界内侧必须有内容」把关
+        # 先判断“到底有没有画面”：加载页、纯黑屏不参与量黑边，也不定档。
+        # 只看平均亮度不够——黑底上一个小转圈/一行加载文字也能把均值拉过 6，
+        # 于是把加载页当成片源量了黑边，真正画面出来时裁切是错的。
         step = 4
-        total = 0.0
+        total = 0
         count = 0
+        lit = 0
         for y in range(0, th, step):
             base = y * bpl
             for x in range(0, tw, step):
                 i = base + x * 4
-                total += buf[i] + buf[i + 1] + buf[i + 2]
+                s = buf[i] + buf[i + 1] + buf[i + 2]
+                total += s
                 count += 1
-        if count and total / (3.0 * count) < 6:
-            return (0.0, 0.0, 0.0, 0.0)
+                if s > 24:
+                    lit += 1
+        mean = total / (3.0 * count) if count else 0.0
+        lit_ratio = lit / count if count else 0.0
+        if mean < 5.0 or lit_ratio < 0.02:
+            return self._trim
+        if not self._content_seen:
+            # 第一次看到真实画面：从现在开始重新计时，给 1.5 秒量稳定再定档。
+            self._content_seen = True
+            self._trim_hist = []
+            self._trim_locked = False
+            self._trim_lock_at = self._frame_seq + 90
+            self._trim_wait = 0
+            self._trim_drift = 0
 
         # 上限放到 0.46：竖屏手机里播横屏影片时，上下黑边各占四成，
         # 原来卡在 24% 就永远裁不掉，电脑上一直是"中间一条 + 大片黑边"。
@@ -245,7 +269,9 @@ class VideoCanvas(QWidget):
                        for x in range(tw)) / (3.0 * tw)
 
         # 紧挨着黑边的那一段必须是有内容的（够亮），否则整屏暗场景会被当成黑边一直往里裁。
-        # 取边界往里 3% 里的最亮一行/列：字幕条常常正好压在边界上，只看一行会误判。
+        # 阈值不能按“正常亮度”定：科幻片、夜景画面边缘本身就只有十几的亮度，
+        # 卡 26 会把真正的画面边缘当成黑边，结果左右两条黑杠永远裁不掉。
+        # 纯黑条的平均亮度是 0，这里只要明显高于 0 就认作内容。
         def brightest(getter, start: int, span: int, limit: int) -> float:
             best = 0.0
             for i in range(max(0, start), min(limit, start + span)):
@@ -254,13 +280,13 @@ class VideoCanvas(QWidget):
 
         span_x = max(2, int(tw * 0.03))
         span_y = max(2, int(th * 0.03))
-        if l > 0 and brightest(col_mean, int(l * tw) + 1, span_x, tw) < 26:
+        if l > 0 and brightest(col_mean, int(l * tw) + 1, span_x, tw) < 8:
             l = 0.0
-        if r > 0 and brightest(col_mean, tw - 1 - int(r * tw) - 1, span_x, tw) < 26:
+        if r > 0 and brightest(col_mean, tw - 1 - int(r * tw) - 1, span_x, tw) < 8:
             r = 0.0
-        if t > 0 and brightest(row_mean, int(t * th) + 1, span_y, th) < 26:
+        if t > 0 and brightest(row_mean, int(t * th) + 1, span_y, th) < 8:
             t = 0.0
-        if b > 0 and brightest(row_mean, th - 1 - int(b * th) - 1, span_y, th) < 26:
+        if b > 0 and brightest(row_mean, th - 1 - int(b * th) - 1, span_y, th) < 8:
             b = 0.0
 
         # 裁完至少要留一成多的画面：竖屏手机放横屏片，内容本来就只有两成高，
@@ -274,12 +300,12 @@ class VideoCanvas(QWidget):
             # 只靠"分辨率变了才重量"根本发现不了，画面就一直卡在竖屏比例上。
             if max(abs(raw_trim[i] - self._trim[i]) for i in range(4)) > 0.08:
                 self._trim_drift += 1
-                if self._trim_drift >= 4:
+                if self._trim_drift >= 2:
+                    # 换剧/换集不做几秒的慢过渡：连续两次量到不同就直接切到新黑边，
+                    # 否则每一集开头都要先挂着上一集比例的黑边，等半天才正常。
+                    self._trim = raw_trim
                     self._trim_drift = 0
-                    self._trim_locked = False
-                    self._trim_hist = []
-                    self._trim_lock_at = self._frame_seq + 90
-                    self._trim_wait = 0
+                    self._bd = None
             else:
                 self._trim_drift = 0
             return self._trim
@@ -488,9 +514,9 @@ class VideoCanvas(QWidget):
             return
 
         if self._fill in ("smart", "crop"):
-            bd = self._backdrop(area)
-            p.drawImage(area, bd)
-            p.fillRect(area, QColor(7, 8, 10, 118))
+            # 自适应/铺满兜底：完整画面居中，空出来的边一律纯黑。
+            # 不再拿画面做半透明虚化铺底，否则暗部会透出一层灰糊，看着像蒙了玻璃。
+            p.fillRect(area, QColor("#000000"))
             dst = self._fit_rect(area)
             p.drawImage(dst, frame, src)
             self._paint_dst, self._paint_src = dst, src

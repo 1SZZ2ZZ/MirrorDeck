@@ -52,6 +52,20 @@ class HomePage(act: MainActivity) : TabPage(act) {
         }
         head.addView(Ui.text(act, "MirrorDeck", 27f, Ui.TEXT, true))
         head.addView(LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }, LinearLayout.LayoutParams(0, 1, 1f))
+        // 相机入口：深色圆钮，和整页的描边按钮同一套
+        val camBtn = android.widget.FrameLayout(act).apply {
+            background = Ui.ink(act, 0x99171C24.toInt(), 18f, 1, Ui.BORDER)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "相机"
+            setOnClickListener { act.openPage("camera") }
+        }
+        camBtn.addView(IconView(act, "camera", 18, Ui.TEXT2), android.widget.FrameLayout.LayoutParams(
+            Ui.dp(act, 18), Ui.dp(act, 18)
+        ).apply { gravity = Gravity.CENTER })
+        head.addView(camBtn, LinearLayout.LayoutParams(
+            Ui.dp(act, 36), Ui.dp(act, 36)
+        ).apply { rightMargin = Ui.dp(act, 10) })
         statusChip = Ui.tag(act, "未连接", Ui.TEXT3)
         head.addView(statusChip)
         col.addView(head)

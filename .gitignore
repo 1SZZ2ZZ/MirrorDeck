@@ -11,6 +11,9 @@ dist/
 *.spec
 !MirrorDeck.spec
 
+# 清理暂存：可删除的生成物先放这里
+草稿/
+
 # Android 构建产物
 android/.gradle/
 android/build/

@@ -83,12 +83,18 @@ class ClientInfo:
     app_ver: str = ""
     address: str = ""
     connected_at: float = field(default_factory=time.time)
+    # 手机端只是后台待命（没在投屏）：连接可以用来发手机控制，但绝不能
+    # 当成投屏会话去建解码器、改首页状态。
+    idle: bool = False
 
 
 class PairServer(QObject):
     client_connected = Signal(object)  # ClientInfo
     client_disconnected = Signal()
+    idle_connected = Signal(object)  # ClientInfo：手机只是在后台待命
     video_frame = Signal(bytes)
+    camera_frame = Signal(bytes)
+    camera_state = Signal(dict)
     audio_frame = Signal(bytes)
     message = Signal(dict)
     log = Signal(str)
@@ -115,6 +121,8 @@ class PairServer(QObject):
         self._lock = threading.Lock()
         self._frames = 0
         self._bytes = 0
+        # 手机相机推流：同一路连接上先发 camera 状态，再发 T_VIDEO 帧
+        self.camera_on = False
         self._last_reason = ""
         self._last_stat = time.time()
         # 链路健康用：心跳说明"手机还活着"，视频帧说明"还有画面"。
@@ -346,8 +354,8 @@ class PairServer(QObject):
                 if not self._rebind():
                     self._running = False
                 continue
-            # 新连接优先：旧会话先断开，但它稍后触发的 disconnected 不会再影响新会话
-            self._close_conn()
+            # 新连接优先，但先做握手：手机端「后台待命」的空连接不能把
+            # 正在投屏的会话顶掉（两者抢连接时投屏优先）
             try:
                 self._serve(conn, addr)
             except Exception as exc:  # 任何意外都不能把接收线程带走
@@ -379,12 +387,17 @@ class PairServer(QObject):
 
     def _serve(self, conn: socket.socket, addr) -> None:
         conn.settimeout(HANDSHAKE_TIMEOUT)
-        if not self._handshake(conn, addr):
+        prev_conn = self._conn
+        if not self._handshake(
+            conn, addr, reject_idle=prev_conn is not None and not prev.idle
+        ):
             try:
                 conn.close()
             except OSError:
                 pass
             return
+        # 新连接优先：旧会话先断开，但它稍后触发的 disconnected 不会再影响新会话
+        self._close_conn()
         try:
             conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -396,6 +409,7 @@ class PairServer(QObject):
         self._conn = conn
         self._reset_requests()
         self._last_reason = ""
+        self.camera_on = False
         self.last_beat = time.monotonic()
         self.last_video = time.monotonic()
         with self._lock:
@@ -403,8 +417,13 @@ class PairServer(QObject):
             self._pending_audio.clear()
             self._first_frame = None
             self._want_first = True
-        self.client_connected.emit(self.info)
-        self.log.emit(f"手机已连接：{self.info.name} · {addr[0]}")
+        if self.info.idle:
+            # 只是后台待命：不拉起投屏界面，但 _conn 已经挂上，手机控制能用
+            self.idle_connected.emit(self.info)
+            self.log.emit(f"手机端后台待命已连接：{self.info.name} · {addr[0]}")
+        else:
+            self.client_connected.emit(self.info)
+            self.log.emit(f"手机已连接：{self.info.name} · {addr[0]}")
         try:
             self._read_loop(conn)
         except Exception as exc:
@@ -418,11 +437,15 @@ class PairServer(QObject):
             except OSError:
                 pass
             if still_current:
-                self.client_disconnected.emit()
+                if self.camera_on:
+                    self.camera_on = False
+                    self.camera_state.emit({"t": "camera", "state": "off", "reason": "disconnected"})
+                if not self.info.idle:
+                    self.client_disconnected.emit()
                 reason = self._last_reason or "未知原因"
                 self.log.emit(f"手机已断开 · {reason}")
 
-    def _handshake(self, conn: socket.socket, addr) -> bool:
+    def _handshake(self, conn: socket.socket, addr, reject_idle: bool = False) -> bool:
         try:
             head = self._recv_exact(conn, 5)
             if not head:
@@ -453,7 +476,7 @@ class PairServer(QObject):
             return False
         if code_ok and not token_ok:
             self.log.emit(f"手机用配对码接入 · {addr[0]}")
-        self.info = ClientInfo(
+        info = ClientInfo(
             name=str(msg.get("name", "手机"))[:40],
             model=str(msg.get("model", ""))[:60],
             width=int(msg.get("w", 0) or 0),
@@ -462,7 +485,12 @@ class PairServer(QObject):
             android=str(msg.get("android", "")),
             app_ver=str(msg.get("ver", "")),
             address=addr[0],
+            idle=bool(msg.get("idle")),
         )
+        if reject_idle and info.idle:
+            # 正在投屏，后台待命的空连接直接让路，连 welcome 都不发
+            return False
+        self.info = info
         self._send(
             conn,
             T_JSON,
@@ -493,6 +521,11 @@ class PairServer(QObject):
                 return
             if ftype == T_VIDEO:
                 self.last_video = time.monotonic()
+                if self.camera_on:
+                    # 相机流不走投屏那条解码队列，直接交给相机窗口
+                    self.camera_frame.emit(payload)
+                    self._bytes += length
+                    continue
                 with self._lock:
                     if self._want_first:
                         # 这一帧几乎必然带着 SPS/PPS，绝不能丢
@@ -530,6 +563,11 @@ class PairServer(QObject):
                     self.paused_by_phone = bool(msg.get("on"))
                     self.message.emit(msg)
                     continue
+                if msg.get("t") == "camera":
+                    state = str(msg.get("state", ""))
+                    self.camera_on = state in ("on", "switch")
+                    self.camera_state.emit(msg)
+                    continue
                 if msg.get("t") in ("w", "start"):
                     self.info.width = int(msg.get("w", self.info.width) or 0)
                     self.info.height = int(msg.get("h", self.info.height) or 0)
@@ -547,7 +585,7 @@ class PairServer(QObject):
         except TimeoutError:
             ver = self.info.app_ver or "1.4.x"
             raise TimeoutError(
-                f"手机没有回应（手机端 App 版本 {ver}）。短信、相册需要手机端 1.5.0 以上，"
+                f"手机没有回应（手机端 App 版本 {ver}）。短信、照片需要手机端 1.5.0 以上，"
                 f"请安装 dist\\MirrorDeck-v1.5.1.apk 后重新连接"
             ) from None
         msg = box.get("msg") or {}

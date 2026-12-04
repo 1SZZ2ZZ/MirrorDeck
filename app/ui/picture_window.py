@@ -1,8 +1,8 @@
 """独立的手机画面窗口。
 
 主界面只做状态与操作，画面单独放一个窗口：可以拖到副屏、随时收起。
-这个窗口没有「关闭但不断开」这条路径——关掉它就等于断开连接，避免出现
-"画面没了但手机还在传"的僵尸状态。
+关闭窗口只是把画面收起来，投屏连接、声音、反向控制都继续，
+避免用户为了腾地方关一下窗口就把整场投屏断掉。
 """
 from __future__ import annotations
 
@@ -10,10 +10,9 @@ import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from ..settings import CFG
-from .confirm import ConfirmDialog
 from .video_canvas import VideoCanvas
 
 
@@ -55,12 +54,11 @@ class PictureWindow(QWidget):
 
     # ------------------------------------------------------------ 外观同步
     def sync_look(self) -> None:
-        # 铺满整屏看片时：等比铺满 + 上下纯黑边，不要虚化补边（那圈糊光很出戏）
-        if self._immersive:
-            self.canvas.set_fill("fit", CFG.cinema.subtitle_safe)
-        else:
-            self.canvas.set_fill(CFG.cinema.fill_mode, CFG.cinema.subtitle_safe)
-        # 两种形态都不留虚化糊光：多余的边就是纯黑
+        # 自适应填充：先自动去掉片源自带的黑边，再按比例完整显示，
+        # 多出来的边用画面自身的模糊背景补。全屏追剧也走这套，
+        # 不再固定成“原始比例 + 两条黑边”，否则每个剧尺寸不一样时观感很割裂。
+        self.canvas.set_fill(CFG.cinema.fill_mode, CFG.cinema.subtitle_safe)
+        # 不铺虚化背景，所有留边一律纯黑。
         self.canvas.set_pure_black(True)
         self.canvas.set_watermark(CFG.watermark.to_dict())
 
@@ -258,29 +256,16 @@ class PictureWindow(QWidget):
         self._shutting = False
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt 命名)
-        self._fit_timer.stop()
-        self._look_timer.stop()
         if self._shutting or not self.app.engine:
             super().closeEvent(event)
             return
-        items = [
-            "手机画面与声音立即停止",
-            "反向控制、剪贴板同步一起失效",
-        ]
-        rec = getattr(self.app, "recorder", None)
-        if rec is not None and rec.running():
-            items.append("正在录制会中断，已录的部分保留")
-        items.append("要再看画面，得回主界面重新连接")
-        dlg = ConfirmDialog(
-            self,
-            title="关闭画面窗口？",
-            message="关掉这个窗口等于断开投屏，\n不是把画面收起来。",
-            items=tuple(items),
-            ok_text="关闭并断开",
-            cancel_text="继续投屏",
-        )
-        if dlg.exec() != QDialog.Accepted:
-            event.ignore()
-            return
-        self.app.disconnect_device()
-        super().closeEvent(event)
+        # 关闭 = 收起画面，不断开投屏。之前这里弹「关闭并断开」，
+        # 用户只是想关窗口就得重连一次，太容易误伤。
+        was_cinema = self._cinema
+        self._fit_timer.stop()
+        self._look_timer.stop()
+        if was_cinema:
+            self.app.exit_cinema()
+        self.hide()
+        event.ignore()
+        self.app.toast("画面已收起，投屏继续；回首页点「投屏」可再打开")

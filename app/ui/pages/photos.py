@@ -1,30 +1,119 @@
-"""相册页：缩略图网格、选择、传输到电脑。"""
+"""照片页：左侧相册、右侧按天分组的照片网格，支持选择和传到电脑。"""
 from __future__ import annotations
 
+import datetime as _dt
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QThread, Signal, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QImageReader, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ...core.adb import PhotoItem
+from ...core import tools
 from ...paths import appdata_dir, default_transfer_dir, human_size
 from ...settings import CFG
 from .. import icons
-from ..theme import ACCENT, BORDER, BORDER2, TEXT, TEXT2, TEXT3
-from ..widgets import Chip, EmptyState, IconButton
-from .common import card, h3, mono, mute
+from ..theme import ACCENT, BG, BORDER, BORDER2, ELEV, ELEV2, HOVER, TEXT, TEXT2, TEXT3
+from ..widgets import EmptyState, IconButton
+from .common import LoadingOverlay, mute
+
+
+def _sec(ts: int) -> float:
+    return ts / 1000.0 if ts > 10_000_000_000 else ts
+
+
+def _album_of(item: PhotoItem) -> str:
+    return str(item.extra.get("bucket") or "手机照片")
+
+
+def _day_key(ts: int) -> _dt.date | None:
+    try:
+        return _dt.datetime.fromtimestamp(_sec(ts)).date()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _day_label(ts: int) -> str:
+    d = _day_key(ts)
+    if d is None:
+        return ""
+    today = _dt.date.today()
+    if d == today:
+        return "今天"
+    if d == today - _dt.timedelta(days=1):
+        return "昨天"
+    if d.year == today.year:
+        return f"{d.month}月{d.day}日"
+    return f"{d.year}年{d.month}月{d.day}日"
+
+
+_THUMB_CACHE: dict[tuple[str, int, int, int], QPixmap] = {}
+_THUMB_ORDER: list[tuple[str, int, int, int]] = []
+
+
+def _rounded_pixmap(path: str, target: QSize, radius: int = 8) -> QPixmap:
+    """按缩略图尺寸直接解码，缓存结果，避免每次刷新都解一张原图。"""
+    if target.width() <= 0 or target.height() <= 0:
+        return QPixmap()
+    key = (str(path), target.width(), target.height(), radius)
+    cached = _THUMB_CACHE.get(key)
+    if cached is not None and not cached.isNull():
+        return cached
+
+    # QImageReader 能在 JPEG 解码阶段就缩到目标尺寸；比先读整张 4K 截图再缩放
+    # 省一个数量级的内存和 CPU，200 张照片一起刷新时差别很明显。
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    source = reader.size()
+    if source.isValid():
+        scaled_size = source.scaled(target, Qt.KeepAspectRatioByExpanding)
+        if scaled_size.width() < target.width():
+            scaled_size.setWidth(target.width())
+        if scaled_size.height() < target.height():
+            scaled_size.setHeight(target.height())
+        reader.setScaledSize(scaled_size)
+    image = reader.read()
+    if image.isNull():
+        # 少数手机直接给的 HEIF/特殊编码，QImageReader 不一定认；退回 QPixmap。
+        scaled = QPixmap(str(path))
+        if scaled.isNull():
+            return QPixmap()
+        scaled = scaled.scaled(target, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+    else:
+        scaled = QPixmap.fromImage(image)
+    x = max(0, (scaled.width() - target.width()) // 2)
+    y = max(0, (scaled.height() - target.height()) // 2)
+    cropped = scaled.copy(x, y, target.width(), target.height())
+    rounded = QPixmap(target)
+    rounded.fill(Qt.transparent)
+    p = QPainter(rounded)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    clip = QPainterPath()
+    clip.addRoundedRect(QRectF(0, 0, target.width(), target.height()), radius, radius)
+    p.setClipPath(clip)
+    p.drawPixmap(0, 0, cropped)
+    p.end()
+
+    _THUMB_CACHE[key] = rounded
+    _THUMB_ORDER.append(key)
+    while len(_THUMB_ORDER) > 260:
+        old = _THUMB_ORDER.pop(0)
+        _THUMB_CACHE.pop(old, None)
+    return rounded
 
 
 class PhotoLoader(QThread):
@@ -55,123 +144,298 @@ class PhotoLoader(QThread):
             self.progress.emit(i + 1, total)
 
 
-class PhotoTile(QFrame):
-    def __init__(self, item, page, size: int = 148, parent=None):
+class SelectDot(QWidget):
+    """缩略图右上角的选择圆点，点击只切换选中，不打开图片。"""
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.item = item
-        self.page = page
-        self._size = size
-        self._path = ""
-        self.setFixedSize(size, size + 30)
+        self.setFixedSize(24, 24)
+        self.setCursor(Qt.PointingHandCursor)
         self.selected = False
-        self.setObjectName("Tile")
-        self.setStyleSheet(
-            f"QFrame#Tile {{ background: #14181E; border: 1px solid {BORDER}; border-radius: 10px; }}"
-            f"QFrame#Tile:hover {{ border-color: {BORDER2}; }}"
-        )
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 5)
-        lay.setSpacing(4)
-
-        self.image = QLabel()
-        self.image.setFixedSize(size - 12, size - 12)
-        self.image.setAlignment(Qt.AlignCenter)
-        self.image.setStyleSheet("background: #0E1216; border-radius: 7px;")
-        self.image.setPixmap(icons.pixmap("image", 26, "#3A424E"))
-        lay.addWidget(self.image)
-
-        foot = QHBoxLayout()
-        foot.setContentsMargins(2, 0, 2, 0)
-        foot.setSpacing(4)
-        name = QLabel(self._elide(item.name, size - 26))
-        name.setStyleSheet(f"color: {TEXT3}; font-size: 11px;")
-        foot.addWidget(name, 1)
-        self.mark = QLabel("")
-        self.mark.setFixedSize(14, 14)
-        foot.addWidget(self.mark)
-        lay.addLayout(foot)
-        self.setToolTip(f"{item.name}\n{human_size(item.size)}")
-
-    @staticmethod
-    def _elide(text: str, width: int) -> str:
-        f = QFont("Microsoft YaHei UI")
-        f.setPixelSize(11)
-        return QFontMetrics(f).elidedText(text, Qt.ElideMiddle, max(40, width))
-
-    def set_size(self, size: int) -> None:
-        """列宽变化时跟着放大缩小，图片跟着重新裁一次。"""
-        if size == self._size:
-            return
-        self._size = size
-        self.setFixedSize(size, size + 30)
-        self.image.setFixedSize(size - 12, size - 12)
-        if self._path:
-            self.set_pixmap(self._path)
-
-    def set_pixmap(self, path: str) -> None:
-        self._path = path
-        pm = QPixmap(path)
-        if pm.isNull():
-            return
-        target = self.image.size()
-        scaled = pm.scaled(target, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-        x = max(0, (scaled.width() - target.width()) // 2)
-        y = max(0, (scaled.height() - target.height()) // 2)
-        cropped = scaled.copy(x, y, target.width(), target.height())
-        # 圆角遮罩，否则图片是直角，会把卡片的圆角盖掉
-        rounded = QPixmap(target)
-        rounded.fill(Qt.transparent)
-        p = QPainter(rounded)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        clip = QPainterPath()
-        clip.addRoundedRect(0, 0, target.width(), target.height(), 7, 7)
-        p.setClipPath(clip)
-        p.drawPixmap(0, 0, cropped)
-        p.end()
-        self.image.setPixmap(rounded)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, False)
 
     def set_selected(self, on: bool) -> None:
-        self.selected = on
-        if on:
-            self.setStyleSheet(
-                f"QFrame#Tile {{ background: #191E25; border: 1px solid {ACCENT}; border-radius: 10px; }}"
-            )
-            self.mark.setStyleSheet(f"background: {ACCENT}; border-radius: 7px;")
+        on = bool(on)
+        if on != self.selected:
+            self.selected = on
+            self.update()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(1.2, 1.2, 21.6, 21.6)
+        if self.selected:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(ACCENT))
         else:
-            self.setStyleSheet(
-                f"QFrame#Tile {{ background: #14181E; border: 1px solid {BORDER}; border-radius: 10px; }}"
-                f"QFrame#Tile:hover {{ border-color: {BORDER2}; }}"
-            )
-            self.mark.setStyleSheet("")
+            p.setPen(QPen(QColor("#FFFFFF"), 1.4))
+            p.setBrush(QColor(0, 0, 0, 110))
+        p.drawEllipse(r)
+        px = icons.pixmap("check", 13, "#20180A" if self.selected else "#FFFFFF")
+        p.drawPixmap((self.width() - 13) // 2, (self.height() - 13) // 2, px)
+        p.end()
 
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.LeftButton:
-            self.page.toggle_select(self)
+            self.clicked.emit()
+            e.accept()
+            return
         super().mousePressEvent(e)
 
-    def mouseDoubleClickEvent(self, e) -> None:
-        self.page.preview(self)
+
+class PhotoTile(QFrame):
+    """参考项目的方格缩略图：图片铺满、日期角标、右上角选择圈。"""
+
+    def __init__(self, item: PhotoItem, page, cell: int = 164, parent=None):
+        super().__init__(parent)
+        self.item = item
+        self.page = page
+        self._cell = cell
+        self._path = ""
+        self._selected = False
+        self._hover = False
+        self._day = ""
+        self.setFixedSize(cell, cell)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setMouseTracking(True)
+
+        self.image = QLabel(self)
+        self.image.setAlignment(Qt.AlignCenter)
+        self.image.setStyleSheet(f"background: {ELEV2}; border-radius: 8px;")
+        self.image.setPixmap(icons.pixmap("image", 28, TEXT3))
+
+        self.tint = QWidget(self)
+        self.tint.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.tint.setAttribute(Qt.WA_StyledBackground, True)
+        self.tint.setStyleSheet("background: rgba(228, 162, 84, 0.16); border-radius: 8px;")
+        self.tint.hide()
+
+        self.day = QLabel(self)
+        self.day.setAlignment(Qt.AlignCenter)
+        self.day.setStyleSheet(
+            "background: rgba(0, 0, 0, 0.72); color: #FFFFFF; border-radius: 9px;"
+            " padding: 2px 8px; font-size: 10px;"
+        )
+        self.day.hide()
+
+        self.check = SelectDot(self)
+        self.check.clicked.connect(lambda: self.page.toggle_select(self))
+        self.check.hide()
+        self.setToolTip(f"{item.name}\n{human_size(item.size)}")
+
+        self._layout_children()
+        if item.local:
+            self.set_pixmap(item.local)
+
+    def set_cell(self, cell: int) -> None:
+        cell = max(96, int(cell))
+        if cell == self._cell and self.width() == cell:
+            return
+        self._cell = cell
+        self.setFixedSize(cell, cell)
+        if self._path:
+            self._apply_pixmap()
+        self._layout_children()
+
+    def _layout_children(self) -> None:
+        m = 4
+        inner = max(1, self.width() - m * 2)
+        self.image.setGeometry(m, m, inner, inner)
+        self.tint.setGeometry(m, m, inner, inner)
+        if self._day:
+            self.day.adjustSize()
+            self.day.move(m + 8, m + 8)
+        self.check.move(max(m, self.width() - m - 30), m + 6)
+        self.tint.raise_()
+        self.day.raise_()
+        self.check.raise_()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._layout_children()
+
+    def set_pixmap(self, path: str) -> None:
+        self._path = path
+        self._apply_pixmap()
+
+    def _apply_pixmap(self) -> None:
+        size = self.image.size()
+        pm = _rounded_pixmap(self._path, size, 8)
+        if not pm.isNull():
+            self.image.setPixmap(pm)
+            self.image.setStyleSheet("background: transparent; border-radius: 8px;")
+
+    def set_day_label(self, text: str) -> None:
+        self._day = text
+        if text:
+            self.day.setText(text)
+            self.day.adjustSize()
+            self.day.show()
+        else:
+            self.day.hide()
+        self._layout_children()
+
+    def set_selected(self, on: bool) -> None:
+        on = bool(on)
+        if on == self._selected:
+            self._refresh_chrome()
+            return
+        self._selected = on
+        self._refresh_chrome()
+        self.update()
+
+    def _refresh_chrome(self) -> None:
+        self.tint.setVisible(self._selected)
+        self.check.set_selected(self._selected)
+        show_dot = self._selected or self._hover or getattr(self.page, "select_mode", False)
+        self.check.setVisible(show_dot)
+        self._layout_children()
+
+    def enterEvent(self, e) -> None:
+        self._hover = True
+        self._refresh_chrome()
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e) -> None:
+        self._hover = False
+        self._refresh_chrome()
+        self.update()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton:
+            if self.page.select_mode or self._selected:
+                self.page.toggle_select(self)
+            else:
+                self.page.preview(self)
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(3.5, 3.5, max(1, self.width() - 7), max(1, self.height() - 7))
+        p.setBrush(QColor(ELEV))
+        if self._selected:
+            p.setPen(QPen(QColor(ACCENT), 2))
+        elif self._hover:
+            p.setPen(QPen(QColor(BORDER2), 1))
+        else:
+            p.setPen(QPen(QColor(BORDER), 1))
+        p.drawRoundedRect(r, 10, 10)
+        p.end()
+
+
+class AlbumRow(QWidget):
+    clicked = Signal(str)
+
+    def __init__(self, name: str, count: int, page, parent=None):
+        super().__init__(parent)
+        self.name = name
+        self.page = page
+        self._selected = False
+        self._hover = False
+        self.setFixedHeight(54)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 2, 10, 2)
+        lay.setSpacing(10)
+
+        self.cover = QLabel()
+        self.cover.setFixedSize(36, 36)
+        self.cover.setAlignment(Qt.AlignCenter)
+        self.cover.setStyleSheet(f"background: {ELEV2}; border-radius: 8px;")
+        self.cover.setPixmap(icons.pixmap("image", 16, TEXT3))
+        lay.addWidget(self.cover, 0)
+
+        box = QVBoxLayout()
+        box.setSpacing(1)
+        self.title = QLabel(name)
+        self.title.setStyleSheet(f"color: {TEXT2}; font-size: 13px; background: transparent;")
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        box.addWidget(self.title)
+        self.count = QLabel(str(count))
+        self.count.setStyleSheet(f"color: {TEXT3}; font-size: 11px; background: transparent;")
+        box.addWidget(self.count)
+        lay.addLayout(box, 1)
+
+    def set_selected(self, on: bool) -> None:
+        self._selected = bool(on)
+        self.title.setStyleSheet(
+            f"color: {TEXT if self._selected else TEXT2}; font-size: 13px; background: transparent;"
+        )
+        self.count.setStyleSheet(
+            f"color: {TEXT2 if self._selected else TEXT3}; font-size: 11px; background: transparent;"
+        )
+        self.update()
+
+    def set_cover(self, path: str) -> None:
+        if not path:
+            return
+        pm = _rounded_pixmap(path, QSize(36, 36), 8)
+        if not pm.isNull():
+            self.cover.setPixmap(pm)
+            self.cover.setStyleSheet("background: transparent; border-radius: 8px;")
+
+    def enterEvent(self, e) -> None:
+        self._hover = True
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e) -> None:
+        self._hover = False
+        self.update()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e) -> None:
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit(self.name)
+        super().mousePressEvent(e)
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        if self._selected:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(HOVER))
+            p.drawRoundedRect(self.rect().adjusted(1, 2, -1, -2), 10, 10)
+        elif self._hover:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(ELEV))
+            p.drawRoundedRect(self.rect().adjusted(1, 2, -1, -2), 10, 10)
+        p.end()
 
 
 class PreviewDialog(QDialog):
     def __init__(self, path: str, title: str, parent=None):
         super().__init__(parent)
+        self.setWindowTitle(title)
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.resize(900, 720)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+
         frame = QFrame()
-        frame.setStyleSheet("background: #0E1014; border: 1px solid #2A323D; border-radius: 12px;")
+        frame.setStyleSheet(f"background: {BG}; border: 1px solid {BORDER2}; border-radius: 12px;")
         fl = QVBoxLayout(frame)
         fl.setContentsMargins(10, 10, 10, 10)
         fl.setSpacing(8)
+
         label = QLabel()
         pm = QPixmap(path)
         if not pm.isNull():
             label.setPixmap(pm.scaled(self.size() - QSize(40, 70), Qt.KeepAspectRatio, Qt.SmoothTransformation))
         label.setAlignment(Qt.AlignCenter)
         fl.addWidget(label, 1)
+
         bar = QHBoxLayout()
         bar.setContentsMargins(6, 0, 6, 0)
         cap = QLabel(title)
@@ -185,96 +449,308 @@ class PreviewDialog(QDialog):
         fl.addLayout(bar)
         lay.addWidget(frame)
 
-    def mousePressEvent(self, e) -> None:
-        self.accept()
-
 
 class PhotosPage(QWidget):
     def __init__(self, app, parent=None):
         super().__init__(parent)
         self.app = app
-        self.items: list = []
+        self.items: list[PhotoItem] = []
+        self.albums: dict[str, list[PhotoItem]] = {}
+        self.album_rows: dict[str, AlbumRow] = {}
         self.tiles: dict[str, PhotoTile] = {}
         self.selected: set[str] = set()
+        self.current_album = "全部照片"
+        self.select_mode = False
         self.loader: PhotoLoader | None = None
-        self._pending: list = []
-        self._cols = 5
+        self._cols = 0
+        self._grid_items: list[PhotoItem] = []
+        self._cell = 164
+        self._thumb_queue: list[tuple[str, PhotoTile]] = []
+        self._thumb_timer = QTimer(self)
+        self._thumb_timer.setSingleShot(True)
+        self._thumb_timer.timeout.connect(self._drain_thumbs)
+        self._loaded_once = False
+        self._pending_render = False
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.setInterval(90)
+        self._resize_timer.timeout.connect(self._render_grid)
+
+        self.setObjectName("PhotosPage")
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.setStyleSheet(
+            f"QPushButton#PageBtn {{ background: {ELEV2}; border: 1px solid {BORDER};"
+            f" border-radius: 16px; padding: 0 14px; color: {TEXT2}; font-size: 12px; }}"
+            f"QPushButton#PageBtn:hover {{ background: {HOVER}; border-color: {BORDER2}; color: {TEXT}; }}"
+            f"QPushButton#PageBtn:pressed {{ background: {ELEV}; }}"
+            f"QPushButton#Primary {{ background: {ACCENT}; border: none; border-radius: 16px;"
+            " padding: 0 16px; color: #1C1305; font-size: 12px; font-weight: 600; }"
+            f"QPushButton#Primary:hover {{ background: #EFB268; }}"
+            f"QPushButton#GhostBtn {{ background: transparent; border: none; color: {TEXT2};"
+            " padding: 0 9px; font-size: 12px; }"
+            f"QPushButton#GhostBtn:hover {{ color: {TEXT}; background: {ELEV}; border-radius: 8px; }}"
+            f"QLabel#PhotoTitle {{ color: {TEXT}; font-size: 26px; font-weight: 700; }}"
+        )
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 14, 18, 16)
+        root.setContentsMargins(22, 16, 22, 16)
         root.setSpacing(12)
 
-        bar = QHBoxLayout()
-        bar.setSpacing(10)
-        self.count_chip = Chip("—", "plain")
-        bar.addWidget(self.count_chip)
-        bar.addStretch(1)
-        self.sel_label = mute("已选 0 项", 12)
-        bar.addWidget(self.sel_label)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        title = QLabel("照片")
+        title.setObjectName("PhotoTitle")
+        head.addWidget(title)
+        head.addStretch(1)
+        root.addLayout(head)
+
+        self.body = QWidget()
+        body_lay = QHBoxLayout(self.body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(0)
+
+        # ------------------------------------------------------------ 左：相册
+        self.album_pane = QWidget()
+        self.album_pane.setFixedWidth(248)
+        ap = QVBoxLayout(self.album_pane)
+        ap.setContentsMargins(0, 0, 0, 0)
+        ap.setSpacing(0)
+
+        album_head = QWidget()
+        album_head.setFixedHeight(48)
+        ah = QHBoxLayout(album_head)
+        ah.setContentsMargins(10, 0, 10, 0)
+        ah.setSpacing(6)
+        albums_title = QLabel("相册")
+        albums_title.setStyleSheet(f"color: {TEXT3}; font-size: 12px; font-weight: 600;")
+        ah.addWidget(albums_title)
+        ah.addStretch(1)
+        refresh = IconButton("refresh", "重新读取照片", 28, 15)
+        refresh.set_tint(TEXT2)
+        refresh.clicked.connect(self.reload)
+        ah.addWidget(refresh)
+        ap.addWidget(album_head)
+
+        self.album_scroll = QScrollArea()
+        self.album_scroll.setWidgetResizable(True)
+        self.album_scroll.setFrameShape(QFrame.NoFrame)
+        self.album_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.album_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.album_host = QWidget()
+        self.album_host.setStyleSheet("background: transparent;")
+        self.album_lay = QVBoxLayout(self.album_host)
+        self.album_lay.setContentsMargins(0, 0, 0, 12)
+        self.album_lay.setSpacing(2)
+        self.album_lay.addStretch(1)
+        self.album_scroll.setWidget(self.album_host)
+        ap.addWidget(self.album_scroll, 1)
+        body_lay.addWidget(self.album_pane, 0)
+
+        sep = QFrame()
+        sep.setFixedWidth(1)
+        sep.setStyleSheet(f"background: {BORDER};")
+        body_lay.addWidget(sep, 0)
+
+        # ------------------------------------------------------------ 右：工具栏 + 网格
+        self.right = QWidget()
+        right_lay = QVBoxLayout(self.right)
+        right_lay.setContentsMargins(0, 0, 0, 0)
+        right_lay.setSpacing(0)
+
+        self.toolbar = QStackedWidget()
+        self.toolbar.setFixedHeight(56)
+        self.normal_bar = QWidget()
+        nb = QHBoxLayout(self.normal_bar)
+        nb.setContentsMargins(20, 0, 16, 0)
+        nb.setSpacing(9)
+        self.album_title = QLabel("全部照片")
+        self.album_title.setStyleSheet(f"color: {TEXT}; font-size: 16px; font-weight: 600;")
+        nb.addWidget(self.album_title)
+        self.album_count = QLabel("0 项")
+        self.album_count.setStyleSheet(f"color: {TEXT3}; font-size: 11px; padding-top: 3px;")
+        nb.addWidget(self.album_count)
+        nb.addStretch(1)
+        self.btn_camera = QPushButton("拍照")
+        self.btn_camera.setObjectName("PageBtn")
+        self.btn_camera.setFixedHeight(32)
+        self.btn_camera.setIcon(icons.icon("camera", 14, TEXT2))
+        self.btn_camera.setCursor(Qt.PointingHandCursor)
+        self.btn_camera.clicked.connect(self.take_photo)
+        nb.addWidget(self.btn_camera)
+        self.btn_scan = QPushButton("扫描文档")
+        self.btn_scan.setObjectName("PageBtn")
+        self.btn_scan.setFixedHeight(32)
+        self.btn_scan.setIcon(icons.icon("scan", 14, TEXT2))
+        self.btn_scan.setCursor(Qt.PointingHandCursor)
+        self.btn_scan.setToolTip("用手机拍纸质文档，自动裁边、拉平并保存到电脑")
+        self.btn_scan.clicked.connect(self.scan_document)
+        nb.addWidget(self.btn_scan)
+        self.folder_btn = QPushButton(self._folder_name())
+        self.folder_btn.setObjectName("PageBtn")
+        self.folder_btn.setFixedHeight(32)
+        self.folder_btn.setMaximumWidth(360)
+        self.folder_btn.setIcon(icons.icon("folder", 14, TEXT2))
+        self.folder_btn.setCursor(Qt.PointingHandCursor)
+        self.folder_btn.setToolTip("选择照片和扫描件的保存目录")
+        self.folder_btn.clicked.connect(self.choose_folder)
+        nb.addWidget(self.folder_btn)
+        self.btn_select = QPushButton("选择")
+        self.btn_select.setObjectName("PageBtn")
+        self.btn_select.setFixedHeight(32)
+        self.btn_select.setIcon(icons.icon("check", 14, TEXT2))
+        self.btn_select.setCursor(Qt.PointingHandCursor)
+        self.btn_select.clicked.connect(self.enter_select)
+        nb.addWidget(self.btn_select)
+        self.toolbar.addWidget(self.normal_bar)
+
+        self.select_bar = QWidget()
+        sb = QHBoxLayout(self.select_bar)
+        sb.setContentsMargins(10, 0, 16, 0)
+        sb.setSpacing(7)
+        cancel = IconButton("close", "取消选择", 28, 15)
+        cancel.set_tint(TEXT2)
+        cancel.clicked.connect(self.exit_select)
+        sb.addWidget(cancel)
+        self.sel_title = QLabel("已选 0 项")
+        self.sel_title.setStyleSheet(f"color: {TEXT}; font-size: 15px; font-weight: 600;")
+        sb.addWidget(self.sel_title)
         self.btn_all = QPushButton("全选")
+        self.btn_all.setObjectName("GhostBtn")
+        self.btn_all.setFixedHeight(28)
         self.btn_all.setCursor(Qt.PointingHandCursor)
         self.btn_all.clicked.connect(self.toggle_all)
-        bar.addWidget(self.btn_all)
+        sb.addWidget(self.btn_all)
+        sb.addStretch(1)
+        self.btn_copy = QPushButton("复制路径")
+        self.btn_copy.setObjectName("PageBtn")
+        self.btn_copy.setFixedHeight(32)
+        self.btn_copy.setIcon(icons.icon("copy", 14, TEXT2))
+        self.btn_copy.setCursor(Qt.PointingHandCursor)
+        self.btn_copy.clicked.connect(self.copy_paths)
+        sb.addWidget(self.btn_copy)
         self.btn_transfer = QPushButton("传输到电脑")
         self.btn_transfer.setObjectName("Primary")
+        self.btn_transfer.setFixedHeight(32)
         self.btn_transfer.setIcon(icons.icon("download", 14, "#20180A"))
         self.btn_transfer.setCursor(Qt.PointingHandCursor)
         self.btn_transfer.clicked.connect(self.transfer)
-        bar.addWidget(self.btn_transfer)
-        self.btn_copy = IconButton("copy", "复制所选文件路径", 30, 15)
-        self.btn_copy.clicked.connect(self.copy_paths)
-        bar.addWidget(self.btn_copy)
-        self.btn_refresh = IconButton("refresh", "重新读取相册", 30, 15)
-        self.btn_refresh.clicked.connect(self.reload)
-        bar.addWidget(self.btn_refresh)
-        root.addLayout(bar)
+        sb.addWidget(self.btn_transfer)
+        self.toolbar.addWidget(self.select_bar)
+        self.toolbar.setCurrentWidget(self.normal_bar)
+        right_lay.addWidget(self.toolbar)
 
-        self.stack_host = QWidget()
-        hl = QVBoxLayout(self.stack_host)
-        hl.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(self.stack_host, 1)
+        header_line = QFrame()
+        header_line.setFixedHeight(1)
+        header_line.setStyleSheet(f"background: {BORDER};")
+        right_lay.addWidget(header_line)
 
+        self.day_bar = QWidget()
+        self.day_bar.setFixedHeight(38)
+        db = QHBoxLayout(self.day_bar)
+        db.setContentsMargins(14, 6, 8, 0)
+        db.setSpacing(0)
+        self.day_banner = QLabel("")
+        self.day_banner.setStyleSheet(
+            f"background: {ELEV}; color: {TEXT2}; border-radius: 10px;"
+            " padding: 3px 11px; font-size: 11px;"
+        )
+        db.addWidget(self.day_banner)
+        db.addStretch(1)
+        self.day_bar.hide()
+        right_lay.addWidget(self.day_bar)
+
+        self.content_stack = QStackedWidget()
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         self.grid_host = QWidget()
+        self.grid_host.setStyleSheet("background: transparent;")
         self.grid = QGridLayout(self.grid_host)
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setSpacing(12)
+        self.grid.setContentsMargins(6, 8, 8, 24)
+        self.grid.setSpacing(0)
         self.grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.scroll.setWidget(self.grid_host)
-        hl.addWidget(self.scroll, 1)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._sync_day_banner)
+        self.content_stack.addWidget(self.scroll)
 
-        self.hint_host = QWidget()
-        hh = QVBoxLayout(self.hint_host)
-        hh.setContentsMargins(0, 0, 0, 0)
-        hl.addWidget(self.hint_host, 1)
-        self.hint_host.hide()
+        self.empty_host = QWidget()
+        el = QVBoxLayout(self.empty_host)
+        el.setContentsMargins(0, 0, 0, 0)
+        self.empty_lay = el
+        self.content_stack.addWidget(self.empty_host)
+        right_lay.addWidget(self.content_stack, 1)
+
+        self.progress = mute("", 11)
+        self.progress.setFixedHeight(18)
+        right_lay.addWidget(self.progress)
+        body_lay.addWidget(self.right, 1)
+
+        root.addWidget(self.body, 1)
 
         self.gate_host = QWidget()
         gl = QVBoxLayout(self.gate_host)
         gl.setContentsMargins(0, 0, 0, 0)
         self.gate = EmptyState(
             "image",
-            "相册访问已关闭",
-            "开启后可以在电脑上浏览手机照片缩略图，选中即可传输到电脑。",
-            [("开启相册访问", self._enable)],
+            "照片访问已关闭",
+            "开启后可以在电脑上浏览手机照片，选中即可传输到电脑。",
+            [("开启照片访问", self._enable)],
             self.gate_host,
             68,
         )
         gl.addWidget(self.gate)
-        hl.addWidget(self.gate_host)
+        root.addWidget(self.gate_host, 1)
         self.gate_host.hide()
+        self.loading = LoadingOverlay(self, "正在加载照片…", top_inset=52)
 
-        self.progress = mute("", 11)
-        self.progress.setFixedHeight(16)
-        root.addWidget(self.progress)
+    # ------------------------------------------------------------ 页面生命周期
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        # QStackedWidget 在构造时也可能触发一次 showEvent；延后到页面真的可见
+        # 再做加载/排版，否则会在 0 高度的 viewport 里把 200 个 tile 压成一列细条。
+        if not self._loaded_once:
+            self._loaded_once = True
+            # 首次进页面先盖住内容，避免 60ms 里闪一下空网格。
+            if (
+                getattr(self, "loading", None) is not None
+                and CFG.perm("gallery")
+                and self.app.media_source() is not None
+            ):
+                self.loading.show_overlay()
+            QTimer.singleShot(60, self._load_if_visible)
+        else:
+            QTimer.singleShot(20, self._refresh_after_show)
 
-        QTimer.singleShot(400, self.reload)
+    def _load_if_visible(self) -> None:
+        if not self.isVisible():
+            return
+        self.reload()
+
+    def _refresh_after_show(self) -> None:
+        if not self.isVisible():
+            return
+        if self._pending_render or not self.items:
+            self._render_grid()
+            return
+        if any(not it.local for it in self.items):
+            src = self.app.media_source()
+            if src is not None and self.loader is None:
+                self._start_loader(src)
+
+    def hideEvent(self, e) -> None:
+        # 离开照片页就停掉缩略图拉取，别让它在投屏时继续占用 ADB / CPU。
+        self._stop_loader()
+        super().hideEvent(e)
+
+    # ------------------------------------------------------------ 页面外观
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(BG))
+        p.end()
 
     # ------------------------------------------------------------ 实时推送
     def on_new_photo(self, raw: dict) -> None:
-        """手机拍完照推过来的新图：插到最前面，缩略图单独拉一张。"""
         if not CFG.perm("gallery"):
             return
         try:
@@ -284,28 +760,26 @@ class PhotosPage(QWidget):
                 size=int(raw.get("size") or 0),
                 date=int(raw.get("date") or 0),
                 mime=str(raw.get("mime") or "image/jpeg"),
+                extra={"bucket": str(raw.get("album") or raw.get("bucket") or "手机照片")},
             )
         except (TypeError, ValueError):
             return
         if not item.id or any(x.id == item.id for x in self.items):
             return
         self.items.insert(0, item)
-        count = len(self.items)
-        self.count_chip.setText(f"{count} 张")
-        tile = PhotoTile(item, self)
-        self.tiles[item.id] = tile
-        if self.hint_host.isVisible():
-            self.hint_host.hide()
-            self.scroll.show()
-            self._set_actions_visible(True)
-        self._relayout()
+        self._rebuild_albums()
+        self._render_grid()
         src = self.app.media_source()
         if src is not None:
             cache = appdata_dir() / "cache" / "photos"
+
             def _done(path) -> None:
-                # 页面可能已经重载过，旧 tile 被销毁就别再碰它
-                if path and self.tiles.get(item.id) is tile:
-                    tile.set_pixmap(str(path))
+                if path:
+                    item.local = str(path)
+                    tile = self.tiles.get(item.id)
+                    if tile is not None:
+                        tile.set_pixmap(item.local)
+                    self._refresh_album_covers()
 
             self.app.async_call(
                 lambda: src.pull_media(item, cache),
@@ -313,173 +787,371 @@ class PhotosPage(QWidget):
                 lambda _m: None,
             )
 
-    # -------------------------------------------------------------- loading
-    def _set_actions_visible(self, visible: bool) -> None:
-        for w in (self.sel_label, self.btn_all, self.btn_transfer, self.btn_copy, self.btn_refresh):
-            w.setVisible(visible)
-
+    # ------------------------------------------------------------ 数据加载
     def reload(self) -> None:
         if not CFG.perm("gallery"):
+            self.loading.hide_overlay()
+            self.body.hide()
             self.gate_host.show()
-            self.scroll.hide()
-            self.hint_host.hide()
-            self.count_chip.setText("已关闭")
-            self.count_chip.set_tone("plain")
-            self._set_actions_visible(False)
             return
         self.gate_host.hide()
+        self.body.show()
+        self.folder_btn.setText(self._folder_name())
         src = self.app.media_source()
         if src is None:
-            self.count_chip.setText("未连接")
-            self._clear_grid()
-            self._set_actions_visible(False)
-            self._show_hint(
+            self.loading.hide_overlay()
+            self._stop_loader()
+            self.items = []
+            self._rebuild_albums()
+            self._render_grid()
+            self.progress.setText("")
+            self._show_empty(
                 "还没有连接设备",
-                "连上手机后即可在这里浏览相册，选中照片直接传到电脑。",
+                "连上手机后，手机里的照片会按相册和日期排在这里。",
                 [("USB 连接", self.app.connect_usb), ("扫码配对", self.app.open_pairing)],
             )
             return
-        self._set_actions_visible(True)
-        self.hint_host.hide()
-        self.scroll.show()
-        self.count_chip.setText("读取中…")
-        self.progress.setText("正在读取相册索引…")
+        self.progress.setText("正在读取照片索引…")
+        self.loading.show_overlay()
         self.app.async_call(
-            lambda: src.images(60),
+            lambda: src.images(200),
             lambda items: self._on_index(src, items),
             self._on_error,
         )
 
     def _on_index(self, src, items) -> None:
-        self.items = items
+        self.items = list(items)
         self.selected.clear()
-        self.count_chip.setText(f"{len(items)} 张")
-        self._clear_grid()
-        if not items:
-            self._show_hint("相册里没有照片", "或手机尚未授权媒体访问")
+        self.select_mode = False
+        self.current_album = "全部照片"
+        self._update_select_ui()
+        self._rebuild_albums()
+        self._render_grid()
+        if not self.items:
+            self.loading.hide_overlay()
             self.progress.setText("")
-            self._set_actions_visible(False)
+            self._show_empty("还没有照片", "手机尚未授权照片访问，或相册里暂时没有照片。")
             return
-        for it in items:
-            tile = PhotoTile(it, self)
-            self.tiles[it.id] = tile
-            self._pending.append(it)
-        self._relayout()
+        self.loading.hide_overlay()
         self._start_loader(src)
 
     def _start_loader(self, src) -> None:
-        if self.loader:
-            self.loader.stop()
-            self.loader.wait(300)
+        self._stop_loader()
         cache = appdata_dir() / "cache" / "photos"
-        self.loader = PhotoLoader(src, list(self._pending), cache, self)
+        self.loader = PhotoLoader(src, list(self.items), cache, self)
         self.loader.ready.connect(self._on_thumb)
         self.loader.progress.connect(self._on_progress)
         self.loader.start()
 
+    def _stop_loader(self) -> None:
+        if self.loader and self.loader.isRunning():
+            self.loader.stop()
+            self.loader.wait(250)
+        self.loader = None
+
     def _on_thumb(self, item_id: str, path: str) -> None:
+        item = next((x for x in self.items if x.id == item_id), None)
+        if item is None:
+            return
+        item.local = path
         tile = self.tiles.get(item_id)
-        if tile:
-            tile.set_pixmap(path)
+        if tile is not None:
+            # 单张解码也可能要几十毫秒；放进批次里，别卡住滚动和动画
+            self._queue_thumb(path, tile)
+        self._refresh_album_covers()
+
+    def _queue_thumb(self, path: str, tile: "PhotoTile") -> None:
+        if not path:
+            return
+        self._thumb_queue.append((str(path), tile))
+        if not self._thumb_timer.isActive():
+            self._thumb_timer.start(0)
+
+    def _drain_thumbs(self) -> None:
+        """每轮只解几张，留出事件循环时间，避免 200 张一起解码把窗口卡成未响应。"""
+        for _ in range(6):
+            if not self._thumb_queue:
+                break
+            path, tile = self._thumb_queue.pop(0)
+            try:
+                tile.set_pixmap(path)
+            except RuntimeError:
+                # 页面重建时旧 tile 可能已经被 deleteLater
+                pass
+        if self._thumb_queue:
+            self._thumb_timer.start(12)
 
     def _on_progress(self, done: int, total: int) -> None:
         self.progress.setText(f"缩略图 {done}/{total}")
         if done >= total:
-            QTimer.singleShot(1500, lambda: self.progress.setText(""))
+            QTimer.singleShot(1200, lambda: self.progress.setText(""))
 
     def _on_error(self, message: str) -> None:
+        self.loading.hide_overlay()
         self.progress.setText("")
-        self._show_hint("读取相册失败", message)
+        self._show_empty("读取照片失败", message, [("重试", self.reload)])
 
-    # ---------------------------------------------------------------- grid
+    # ------------------------------------------------------------ 相册
+    def _album_names(self) -> list[str]:
+        names = [name for name in self.albums if name != "全部照片"]
+        names.sort(key=lambda n: (-len(self.albums[n]), n))
+        return ["全部照片"] + names
+
+    def _rebuild_albums(self) -> None:
+        self.albums = {"全部照片": list(self.items)}
+        for it in self.items:
+            self.albums.setdefault(_album_of(it), []).append(it)
+        if self.current_album not in self.albums:
+            self.current_album = "全部照片"
+
+        while self.album_lay.count():
+            item = self.album_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self.album_rows.clear()
+        for name in self._album_names():
+            row = AlbumRow(name, len(self.albums[name]), self)
+            row.set_selected(name == self.current_album)
+            row.clicked.connect(self.select_album)
+            self.album_lay.addWidget(row)
+            self.album_rows[name] = row
+        self.album_lay.addStretch(1)
+        self._refresh_album_covers()
+
+    def _refresh_album_covers(self) -> None:
+        for name, row in self.album_rows.items():
+            items = self.albums.get(name, [])
+            cover = next((it.local for it in items if it.local), "")
+            if cover:
+                row.set_cover(cover)
+
+    def select_album(self, name: str) -> None:
+        if name not in self.albums:
+            return
+        self.current_album = name
+        self.selected.clear()
+        self.select_mode = False
+        self._update_select_ui()
+        for album, row in self.album_rows.items():
+            row.set_selected(album == name)
+        self._render_grid()
+        if not self._visible_items():
+            self._show_empty("这个相册还没有照片", "回到「全部照片」看看，或重新读取手机照片。")
+
+    # ------------------------------------------------------------ 网格
+    def _visible_items(self) -> list[PhotoItem]:
+        items = self.albums.get(self.current_album, self.items)
+        return sorted(items, key=lambda m: getattr(m, "date", 0) or 0, reverse=True)
+
     def _clear_grid(self) -> None:
+        self._thumb_timer.stop()
+        self._thumb_queue.clear()
         self.tiles.clear()
-        self._pending.clear()
         while self.grid.count():
             item = self.grid.takeAt(0)
             w = item.widget()
-            if w:
-                w.deleteLater()
-
-    def _show_hint(self, title: str, desc: str, actions=None) -> None:
-        self.scroll.hide()
-        self.hint_host.show()
-        lay = self.hint_host.layout()
-        while lay.count():
-            item = lay.takeAt(0)
-            w = item.widget()
-            if w:
+            if w is not None:
                 w.hide()
                 w.setParent(None)
                 w.deleteLater()
-        hint = EmptyState("image", title, desc, actions, self.hint_host, 64)
-        lay.addWidget(hint)
 
-    def _relayout(self) -> None:
-        while self.grid.count():
-            item = self.grid.takeAt(0)
-        width = max(600, self.scroll.viewport().width())
-        gap = 12
-        cols = max(3, (width + gap) // (148 + gap))
-        tile_w = max(120, min(190, (width - (cols - 1) * gap) // cols))
+    def _render_grid(self) -> None:
+        if not self.isVisible():
+            # 隐藏时 viewport 尺寸不可信，等 showEvent 后再排一次
+            self._pending_render = True
+            return
+        if self.scroll.viewport().height() < 60:
+            # 刚切进照片页时布局还没算完，viewport 会是 0 高；这时排版会把
+            # 每张卡片压成一条细线。等布局稳定后再排。
+            self._pending_render = True
+            QTimer.singleShot(50, self._render_grid)
+            return
+        self._pending_render = False
+        items = self._visible_items()
+        self.album_title.setText(self.current_album)
+        self.album_count.setText(f"{len(items)} 项")
+        self._clear_grid()
+        if not items:
+            self.grid_host.setMinimumHeight(0)
+            self.day_bar.hide()
+            self.content_stack.setCurrentWidget(self.empty_host)
+            return
+
+        self.content_stack.setCurrentWidget(self.scroll)
+        self._grid_items = items
+        self.day_bar.show()
+        self.day_banner.setText(_day_label(items[0].date))
+        width = self.scroll.viewport().width()
+        if width < 200:
+            width = max(560, self.width() - 270)
+        cols = max(2, (width - 8) // 164)
+        cell = max(120, min(220, (width - 8) // cols))
         self._cols = cols
-        for i, it in enumerate(self.items):
-            tile = self.tiles.get(it.id)
-            if tile is None:
-                continue
-            tile.set_size(tile_w)
-            self.grid.addWidget(tile, i // cols, i % cols)
+        self._cell = cell
+        rows = (len(items) + cols - 1) // cols
+        # 和上一轮的行数可能不同，先把旧行高清掉，避免切相册后底下留一大片空白。
+        for r in range(self.grid.rowCount()):
+            self.grid.setRowMinimumHeight(r, 0)
+        self.grid_host.setMinimumHeight(rows * cell + 32)
+        for r in range(rows):
+            self.grid.setRowMinimumHeight(r, cell)
+        last_day = ""
+        for i, it in enumerate(items):
+            tile = PhotoTile(it, self, cell)
+            day = _day_label(it.date)
+            if day and day != last_day and i > 0:
+                tile.set_day_label(day)
+            if day:
+                last_day = day
+            tile.set_selected(it.id in self.selected)
+            self.grid.addWidget(tile, i // cols, i % cols, Qt.AlignTop | Qt.AlignLeft)
+            self.tiles[it.id] = tile
+            if it.local:
+                self._queue_thumb(it.local, tile)
+
+    def _sync_day_banner(self, value: int) -> None:
+        if not self._grid_items or not self.day_bar.isVisible():
+            return
+        idx = max(0, min(len(self._grid_items) - 1, int(value) // max(1, self._cell)))
+        self.day_banner.setText(_day_label(self._grid_items[idx].date))
+
+    def _show_empty(self, title: str, desc: str, actions=None) -> None:
+        self.content_stack.setCurrentWidget(self.empty_host)
+        self.day_bar.hide()
+        while self.empty_lay.count():
+            item = self.empty_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self.empty_lay.addWidget(EmptyState("image", title, desc, actions, self.empty_host, 64))
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
-        if self.items:
-            self._relayout()
+        if not self.items:
+            return
+        width = self.scroll.viewport().width()
+        if width < 200:
+            return
+        cols = max(2, (width - 8) // 164)
+        cell = max(120, min(220, (width - 8) // cols))
+        if cols != self._cols or abs(cell - self._cell) > 1:
+            # 拖动窗口时不要每一帧都重建 200 个 tile，等手停下来再排一次。
+            self._resize_timer.start()
 
-    # ------------------------------------------------------------- actions
+    # ------------------------------------------------------------ 选择
+    def enter_select(self) -> None:
+        if not self._visible_items():
+            return
+        self.select_mode = True
+        self._update_select_ui()
+        self._refresh_tile_chrome()
+
+    def exit_select(self) -> None:
+        self.select_mode = False
+        self.selected.clear()
+        for tile in self.tiles.values():
+            tile.set_selected(False)
+        self._update_select_ui()
+
     def toggle_select(self, tile: PhotoTile) -> None:
         tid = tile.item.id
         if tid in self.selected:
             self.selected.discard(tid)
             tile.set_selected(False)
         else:
+            self.select_mode = True
             self.selected.add(tid)
             tile.set_selected(True)
-        self.sel_label.setText(f"已选 {len(self.selected)} 项")
-        self.btn_all.setText("取消全选" if len(self.selected) == len(self.items) and self.items else "全选")
+        self._update_select_ui()
+        self._refresh_tile_chrome()
 
     def toggle_all(self) -> None:
-        if self.selected and len(self.selected) == len(self.items):
+        items = self._visible_items()
+        if items and len(self.selected) == len(items):
+            self.selected.clear()
             for tile in self.tiles.values():
                 tile.set_selected(False)
-            self.selected.clear()
         else:
-            for tid, tile in self.tiles.items():
+            self.select_mode = True
+            self.selected = {it.id for it in items}
+            for tile in self.tiles.values():
                 tile.set_selected(True)
-                self.selected.add(tid)
-        self.sel_label.setText(f"已选 {len(self.selected)} 项")
-        self.btn_all.setText("取消全选" if len(self.selected) == len(self.items) and self.items else "全选")
+        self._update_select_ui()
+        self._refresh_tile_chrome()
+
+    def _update_select_ui(self) -> None:
+        active = self.select_mode or bool(self.selected)
+        self.toolbar.setCurrentWidget(self.select_bar if active else self.normal_bar)
+        self.sel_title.setText(f"已选 {len(self.selected)} 项")
+        total = len(self._visible_items())
+        self.btn_all.setText("取消全选" if total and len(self.selected) == total else "全选")
+        self.btn_copy.setEnabled(bool(self.selected))
+
+    def _refresh_tile_chrome(self) -> None:
+        for tile in self.tiles.values():
+            tile._refresh_chrome()
 
     def preview(self, tile: PhotoTile) -> None:
         if not tile.item.local:
             self.app.toast("图片还没加载完", "warn")
             return
-        dlg = PreviewDialog(tile.item.local, tile.item.name, self)
-        dlg.exec()
+        PreviewDialog(tile.item.local, tile.item.name, self).exec()
 
     def copy_paths(self) -> None:
-        paths = [self.tiles[t].item.local for t in self.selected if self.tiles[t].item.local]
+        paths = [self.tiles[t].item.local for t in self.selected if t in self.tiles and self.tiles[t].item.local]
         if not paths:
             self.app.toast("所选照片还没有缓存到本地", "warn")
             return
         self.app.copy_text("\n".join(paths), f"已复制 {len(paths)} 个路径")
 
+    @staticmethod
+    def _folder_name() -> str:
+        return str(Path(CFG.transfer_dir or default_transfer_dir()))
+
+    def choose_folder(self) -> None:
+        """参考项目的文件夹 Chip：点它选默认保存目录，而不是直接打开资源管理器。"""
+        start = Path(CFG.transfer_dir or default_transfer_dir())
+        chosen = QFileDialog.getExistingDirectory(self, "选择照片保存目录", str(start))
+        if not chosen:
+            return
+        CFG.transfer_dir = chosen
+        CFG.save()
+        self.folder_btn.setText(self._folder_name())
+        self.folder_btn.setToolTip(f"照片和扫描件会保存到这里：{chosen}")
+        self.app.toast(f"保存目录已改为 {chosen}", "ok")
+
+    def open_folder(self) -> None:
+        dest = Path(CFG.transfer_dir or default_transfer_dir())
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            tools.open_url(str(dest))
+        except Exception:  # noqa: BLE001
+            self.app.toast("打不开照片保存目录", "warn")
+
+    def scan_document(self) -> None:
+        fn = getattr(self.app, "start_phone_camera", None)
+        if fn is None:
+            self.app.toast("当前版本不支持扫描文档", "warn")
+            return
+        fn("back", scan=True)
+
+    def take_photo(self) -> None:
+        fn = getattr(self.app, "start_phone_camera", None)
+        if fn is None:
+            self.app.toast("当前版本不支持从电脑拍照", "warn")
+            return
+        fn("back")
+
+    # ------------------------------------------------------------ 传输
     def transfer(self) -> None:
         if not self.selected:
             self.app.toast("先选中照片再传输", "warn")
             return
         src = self.app.media_source()
-        dev = self.app.active_device()
-        if dev is None:
+        if src is None:
             self.app.toast("设备未连接", "err")
             return
         dest = Path(CFG.transfer_dir or default_transfer_dir())
@@ -507,6 +1179,7 @@ class PhotosPage(QWidget):
     def _transfer_done(self, count: int) -> None:
         self.progress.setText("")
         self.app.toast(f"已传输 {count} 张到 {CFG.transfer_dir}", "ok")
+        self.exit_select()
 
     def _enable(self) -> None:
         CFG.set_perm("gallery", True)

@@ -7,6 +7,9 @@
     <!-- 扫码由 zxing 库自己声明 CAMERA，这里不重复申请 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 通知卡要显示各个 App 的真实图标：Android 11+ 不加这条就看不到别人的包 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
@@ -15,6 +18,13 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 投屏中的悬浮控件 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 首页手机控制：手电筒 / 响铃震动 / 勿扰 / 查蓝牙状态 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FLASHLIGHT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- 相册选择、发送文件 -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_SMS" />
@@ -53,6 +63,14 @@
             android:theme="@style/Theme.YingChuang.Scan"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
+        <!-- 电脑端点手电筒时，透明地把相机授权框弹出来（不需要用户切到前台） -->
+        <activity
+            android:name=".PermissionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".CastService"
             android:exported="false"
@@ -61,6 +79,25 @@
         <service
             android:name=".FloatService"
             android:exported="false" />
+
+        <!-- 后台待命：App 不在前台也保持和电脑的轻量连接，随时接手机控制 -->
+        <service
+            android:name=".BridgeService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="camera|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="保持与已配对电脑的连接，接收手电筒/勿扰/响铃等手机控制指令" />
+        </service>
+
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".ControlAccessibilityService"
@@ -92,6 +129,15 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="com.yingchuang.cast.ICONS" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 数据线通道：手机控制的兜底广播（手电筒 / 勿扰 / 响铃 / 跳设置 / 打字） -->
+        <receiver
+            android:name=".PhoneCmdReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.yingchuang.cast.PHONE" />
             </intent-filter>
         </receiver>
 

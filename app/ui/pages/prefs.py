@@ -1,10 +1,10 @@
-"""设置页：权限开关、水印、已配对设备、组件与存储。"""
+"""设置页：左侧固定导航 + 右侧独立设置面板。"""
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPixmap
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -30,7 +31,7 @@ from .. import icons
 from ..cinema import CinemaSettings
 from ..theme import ACCENT, BORDER, ERR, OK, TEXT, TEXT2, TEXT3, WARN
 from ..widgets import Chip, ElidedLabel, HLine, IconButton, Segmented, ToggleSwitch
-from .common import body, card, h3, mono, mute
+from .common import body, card, h3, mono, mute, page_header
 
 
 class PermRow(QWidget):
@@ -88,31 +89,324 @@ class HistoryRow(QWidget):
         lay.addWidget(rm)
 
 
+class NavItem(QWidget):
+    """设置侧栏条目：图标 + 文字 + 可选计数，选中时整行琥珀底。
+
+    参考项目的做法是「图标在左、文字在右，选中项铺满一条圆角底」，
+    这里按深色主题还原：选中底 #2A2216、图标与文字用琥珀色。
+    """
+
+    clicked = Signal()
+
+    def __init__(self, icon_name: str, text: str, parent=None):
+        super().__init__(parent)
+        self._icon = icon_name
+        self._text = text
+        self._selected = False
+        self._hover = False
+        self._badge = 0
+        self._query = ""
+        self.setFixedHeight(40)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+
+    def set_query(self, text: str) -> None:
+        q = (text or "").strip().lower()
+        if self._query != q:
+            self._query = q
+            self.update()
+
+    def set_selected(self, on: bool) -> None:
+        if self._selected != bool(on):
+            self._selected = bool(on)
+            self.update()
+
+    def set_badge(self, count: int) -> None:
+        count = max(0, int(count))
+        if self._badge != count:
+            self._badge = count
+            self.update()
+
+    def enterEvent(self, e) -> None:  # noqa: N802
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e) -> None:  # noqa: N802
+        self._hover = False
+        self.update()
+
+    def mouseReleaseEvent(self, e) -> None:  # noqa: N802
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(e)
+
+    def paintEvent(self, _e) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(0, 1, self.width(), self.height() - 2)
+        if self._selected:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#2A2216"))
+            p.drawRoundedRect(r, 9, 9)
+        elif self._hover:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#151C24"))
+            p.drawRoundedRect(r, 9, 9)
+
+        if self._selected:
+            ic, tc = ACCENT, "#F1DDB6"
+        elif self._hover:
+            ic, tc = TEXT2, TEXT
+        else:
+            ic, tc = TEXT3, TEXT2
+
+        pm = icons.pixmap(self._icon, 16, ic)
+        p.drawPixmap(QRectF(14, (self.height() - 16) / 2, 16, 16), pm,
+                     QRectF(0, 0, pm.width(), pm.height()))
+
+        p.setPen(QColor(tc))
+        f = QFont("Microsoft YaHei UI")
+        f.setPixelSize(13)
+        f.setWeight(QFont.DemiBold if self._selected else QFont.Normal)
+        p.setFont(f)
+        tx, ty = 42.0, 0.0
+        if self._query:
+            idx = self._text.lower().find(self._query)
+            if idx >= 0:
+                fm = QFontMetricsF(f)
+                x0 = tx + fm.horizontalAdvance(self._text[:idx])
+                w = fm.horizontalAdvance(self._text[idx:idx + len(self._query)])
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor("#4A3A24"))
+                p.drawRoundedRect(
+                    QRectF(x0 - 2, self.height() / 2 - 9, w + 4, 18), 4, 4
+                )
+                p.setPen(QColor("#FFD489" if self._selected else tc))
+        p.drawText(QRectF(tx, ty, self.width() - 78, self.height()),
+                   Qt.AlignLeft | Qt.AlignVCenter, self._text)
+
+        if self._badge > 0:
+            txt = str(self._badge)
+            bw = max(20, 8 + 7 * len(txt))
+            br = QRectF(self.width() - bw - 12, (self.height() - 18) / 2, bw, 18)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#2B333F"))
+            p.drawRoundedRect(br, 9, 9)
+            p.setPen(QColor("#A9B4C4"))
+            bf = QFont("Microsoft YaHei UI")
+            bf.setPixelSize(10)
+            p.setFont(bf)
+            p.drawText(br, Qt.AlignCenter, txt)
+        p.end()
+
+
 class PrefsPage(QWidget):
     def __init__(self, app, parent=None):
         super().__init__(parent)
         self.app = app
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(scroll)
+        self._scrolls: list[QScrollArea] = []
+        self._nav_buttons: list[NavItem] = []
 
-        host = QWidget()
-        scroll.setWidget(host)
-        self.scroll = scroll
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # ---------------------------------------------------------- 左侧导航
+        nav = QWidget()
+        nav.setObjectName("PrefsNav")
+        nav.setFixedWidth(228)
+        nav.setStyleSheet("QWidget#PrefsNav { background: transparent; }")
+        nl = QVBoxLayout(nav)
+        nl.setContentsMargins(16, 18, 12, 16)
+        nl.setSpacing(2)
+
+        nav_title = QLabel("设置")
+        nav_title.setStyleSheet(
+            f"color: {TEXT}; font-size: 20px; font-weight: 600; padding-left: 4px;"
+        )
+        nl.addWidget(nav_title)
+        nl.addSpacing(16)
+
+        sections = [
+            ("画质与性能", "monitor"),
+            ("权限与隐私", "lock"),
+            ("窗口与通知", "bell"),
+            ("投屏水印", "pencil"),
+            ("设备与历史", "phone"),
+            ("组件与存储", "grid"),
+            ("关于", "info"),
+        ]
+        for i, (name, icon_name) in enumerate(sections):
+            item = NavItem(icon_name, name)
+            item.clicked.connect(lambda idx=i: self._select(idx))
+            self._nav_buttons.append(item)
+            nl.addWidget(item)
+            if name == "设备与历史":
+                self.nav_devices = item
+        self._nav_labels = [s[0] for s in sections]
+        nl.addStretch(1)
+
+        meta = QLabel(f"MirrorDeck v{VERSION}")
+        meta.setStyleSheet(f"color: #46505F; font-size: 10.5px; padding-left: 20px;")
+        nl.addWidget(meta)
+        root.addWidget(nav)
+
+        # ---------------------------------------------------------- 右侧面板
+        self.stack = QStackedWidget()
+        right = QWidget()
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(0)
+
+        search_wrap = QWidget()
+        sw = QHBoxLayout(search_wrap)
+        sw.setContentsMargins(26, 18, 26, 4)
+        sw.setSpacing(0)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索设置")
+        self.search.setFixedHeight(38)
+        self.search.setClearButtonEnabled(True)
+        self.search.addAction(icons.icon("search", 14, TEXT3), QLineEdit.LeadingPosition)
+        self.search.setStyleSheet(
+            "QLineEdit {"
+            "  background: #141A21; border: 1px solid #232B35; border-radius: 10px;"
+            f" color: {TEXT}; font-size: 12.5px; padding-left: 8px;"
+            "}"
+            "QLineEdit:focus { border: 1px solid #3A4553; }"
+        )
+        self.search.textChanged.connect(self._on_search)
+        sw.addWidget(self.search)
+        rl.addWidget(search_wrap)
+        rl.addWidget(self.stack, 1)
+        root.addWidget(right, 1)
+
+        self._page_quality()
+        self._page_privacy()
+        self._page_window()
+        self._page_watermark()
+        self._page_devices()
+        self._page_tools()
+        self._page_about()
 
         self._cinema_timer = QTimer(self)
         self._cinema_timer.setSingleShot(True)
         self._cinema_timer.setInterval(240)
         self._cinema_timer.timeout.connect(self._apply_cinema)
-        lay = QVBoxLayout(host)
-        lay.setContentsMargins(18, 14, 22, 24)
-        lay.setSpacing(14)
 
-        # ------------------------------------------------------------- 画质
+        self._select(0)
+        self._collect_search_labels()
+        self.refresh_history()
+        self.refresh_components()
+        self._wm_changed()
+
+    # ------------------------------------------------------------- 页面骨架
+    def _new_page(self, title: str, desc: str) -> tuple[QScrollArea, QVBoxLayout]:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        host = QWidget()
+        lay = QVBoxLayout(host)
+        lay.setContentsMargins(26, 22, 26, 26)
+        lay.setSpacing(14)
+        lay.addWidget(page_header(title, desc))
+        lay.addSpacing(2)
+        scroll.setWidget(host)
+        self.stack.addWidget(scroll)
+        self._scrolls.append(scroll)
+        return scroll, lay
+
+    def _select(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        for i, item in enumerate(self._nav_buttons):
+            item.set_selected(i == index)
+        if 0 <= index < len(self._scrolls):
+            self.scroll = self._scrolls[index]
+
+    def _collect_search_labels(self) -> None:
+        """设置页里的普通文字标签，用于搜索高亮。"""
+        self._search_labels: list[QLabel] = []
+        for lb in self.findChildren(QLabel):
+            if isinstance(lb, ElidedLabel):
+                continue
+            pm = lb.pixmap()
+            if pm is not None and not pm.isNull():
+                continue
+            txt = lb.text()
+            if not txt or "<" in txt:
+                continue
+            self._search_labels.append(lb)
+        self._search_originals: dict[QLabel, str] = {}
+
+    def _on_search(self, text: str) -> None:
+        q = (text or "").strip()
+        for item in self._nav_buttons:
+            item.set_query(q)
+        if not hasattr(self, "_search_labels"):
+            return
+
+        import html as html_mod
+
+        # 刷新过的动态标签（开关提示、透明度值）先记下最新原文
+        for lb in self._search_labels:
+            cur = lb.text()
+            if "<span" not in cur:
+                self._search_originals[lb] = cur
+
+        for lb in self._search_labels:
+            orig = self._search_originals.get(lb, "")
+            if not q:
+                if lb.text() != orig:
+                    lb.setText(orig)
+                continue
+            low = orig.lower()
+            pos = low.find(q.lower())
+            if pos < 0:
+                if lb.text() != orig:
+                    lb.setText(orig)
+                continue
+            out = []
+            last = 0
+            while pos >= 0:
+                out.append(html_mod.escape(orig[last:pos]))
+                seg = orig[pos:pos + len(q)]
+                out.append(
+                    '<span style="background-color:#4A3A24;color:#FFD489;">'
+                    f"{html_mod.escape(seg)}</span>"
+                )
+                last = pos + len(q)
+                pos = low.find(q.lower(), last)
+            out.append(html_mod.escape(orig[last:]))
+            lb.setText("".join(out).replace("\n", "<br>"))
+
+        # 当前页没有命中时，自动跳到第一个有命中的分区
+        if q and self._search_labels:
+            idx = self.stack.currentIndex()
+            if not self._page_has_match(idx, q):
+                for i in range(len(self._scrolls)):
+                    if self._page_has_match(i, q):
+                        self._select(i)
+                        break
+
+    def _page_has_match(self, index: int, q: str) -> bool:
+        if not (0 <= index < len(self._scrolls)):
+            return False
+        page = self._scrolls[index].widget()
+        ql = q.lower()
+        return any(
+            ql in self._search_originals.get(lb, "").lower()
+            for lb in self._search_labels
+            if page.isAncestorOf(lb)
+        )
+
+    def _filter_nav(self, text: str) -> None:
+        # 兼容旧调用：现在搜索只做高亮，不再隐藏导航项
+        self._on_search(text)
+
+    # ------------------------------------------------------------- 画质与性能
+    def _page_quality(self) -> None:
         from ..hd_panel import HDPanel
+
+        _, lay = self._new_page("画质与性能", "投屏清晰度、帧率和追剧时的编码策略，改动立即生效。")
 
         qcard, ql, qhead = card("投屏画质", padding=(16, 14, 16, 14), spacing=12)
         self.quality_card = qcard
@@ -124,20 +418,6 @@ class PrefsPage(QWidget):
         ql.addWidget(self.hd_panel)
         lay.addWidget(qcard)
 
-        # ------------------------------------------------------- 权限与隐私
-        pcard, pl, _ = card("权限与隐私", padding=(16, 14, 16, 10), spacing=2)
-        pl.addWidget(mute("每一项都可以单独关闭，关闭后对应功能立即失效。", 12))
-        pl.addSpacing(4)
-        self.perm_rows: list[PermRow] = []
-        for i, item in enumerate(PERMISSION_ITEMS):
-            if i:
-                pl.addWidget(HLine())
-            row = PermRow(item, app)
-            self.perm_rows.append(row)
-            pl.addWidget(row)
-        lay.addWidget(pcard)
-
-        # ----------------------------------------------------------- 追剧优化
         ccard, cl, chead = card("追剧优化", padding=(16, 14, 16, 14), spacing=12)
         ctag = QLabel("改动立即生效")
         ctag.setStyleSheet("color: #4C5563; font-size: 11px;")
@@ -154,8 +434,28 @@ class PrefsPage(QWidget):
         cl.addWidget(self.cinema_panel)
         lay.addWidget(ccard)
         self.cinema_card = ccard
+        lay.addStretch(1)
 
-        # ------------------------------------------------------- 独立画面窗口
+    # ------------------------------------------------------------- 权限与隐私
+    def _page_privacy(self) -> None:
+        _, lay = self._new_page("权限与隐私", "逐项授权，关闭后对应功能立即失效。")
+        pcard, pl, _ = card("功能权限", padding=(16, 14, 16, 10), spacing=2)
+        pl.addWidget(mute("只影响对应能力，不影响投屏本身。", 12))
+        pl.addSpacing(4)
+        self.perm_rows: list[PermRow] = []
+        for i, item in enumerate(PERMISSION_ITEMS):
+            if i:
+                pl.addWidget(HLine())
+            row = PermRow(item, self.app)
+            self.perm_rows.append(row)
+            pl.addWidget(row)
+        lay.addWidget(pcard)
+        lay.addStretch(1)
+
+    # ------------------------------------------------------------- 窗口与通知
+    def _page_window(self) -> None:
+        _, lay = self._new_page("窗口与通知", "独立画面窗口与 Windows 通知的行为。")
+
         fcard, fl, _ = card("独立画面窗口", padding=(16, 14, 16, 14), spacing=10)
         frow = QHBoxLayout()
         frow.setSpacing(10)
@@ -179,7 +479,6 @@ class PrefsPage(QWidget):
         fl.addLayout(fbtn_row)
         lay.addWidget(fcard)
 
-        # --------------------------------------------------------- 系统通知
         ncard, nl2, _ = card("Windows 通知", padding=(16, 14, 16, 14), spacing=10)
         nrow = QHBoxLayout()
         nrow.setSpacing(10)
@@ -202,15 +501,18 @@ class PrefsPage(QWidget):
         nbtn.addStretch(1)
         nl2.addLayout(nbtn)
         lay.addWidget(ncard)
+        lay.addStretch(1)
 
-        # --------------------------------------------------------------- 水印
-        wcard, wl, _ = card("投屏水印", padding=(16, 14, 16, 14), spacing=10)
+    # ------------------------------------------------------------------ 水印
+    def _page_watermark(self) -> None:
+        _, lay = self._new_page("投屏水印", "在画面角标显示归属信息，可同时烧录到录像与快照。")
+        wcard, wl, _ = card("水印内容", padding=(16, 14, 16, 14), spacing=10)
         top = QHBoxLayout()
         top.setSpacing(10)
         box = QVBoxLayout()
         box.setSpacing(2)
-        box.addWidget(body("在画面角标显示公司或姓名，防止外泄", 13))
-        box.addWidget(mute("开启后会烧录到录制文件与快照中。", 12))
+        box.addWidget(body("开启后在画面角标显示文字", 13))
+        box.addWidget(mute("只在本地渲染，不上传任何内容。", 12))
         top.addLayout(box, 1)
         self.wm_switch = ToggleSwitch(checked=CFG.watermark.enabled)
         self.wm_switch.toggled.connect(self._wm_changed)
@@ -291,8 +593,11 @@ class PrefsPage(QWidget):
         self.wm_body.setEnabled(CFG.watermark.enabled)
         wl.addWidget(self.wm_body)
         lay.addWidget(wcard)
+        lay.addStretch(1)
 
-        # ------------------------------------------------------- 已配对设备
+    # ------------------------------------------------------------- 设备与历史
+    def _page_devices(self) -> None:
+        _, lay = self._new_page("设备与历史", "连接过的手机会记在这里，可直接重连或移除。")
         hcard, hl, head = card("已配对设备", padding=(16, 14, 16, 10), spacing=2)
         clear = QPushButton("清空历史")
         clear.setObjectName("Ghost")
@@ -305,8 +610,12 @@ class PrefsPage(QWidget):
         self.empty_hist = mute("还没有配对记录，连接过的手机会自动出现在这里。", 12)
         hl.addWidget(self.empty_hist)
         lay.addWidget(hcard)
+        lay.addStretch(1)
 
-        # ----------------------------------------------------------- 组件
+    # ------------------------------------------------------------- 组件与存储
+    def _page_tools(self) -> None:
+        _, lay = self._new_page("组件与存储", "投屏依赖的本地组件状态，以及录制与接收目录。")
+
         ccard, cl, _ = card("运行组件", padding=(16, 14, 16, 12), spacing=8)
         self.comp_host = QVBoxLayout()
         self.comp_host.setSpacing(6)
@@ -331,16 +640,18 @@ class PrefsPage(QWidget):
         cl.addLayout(btn_row)
         lay.addWidget(ccard)
 
-        # ----------------------------------------------------------- 存储
         dcard, dl, _ = card("存储位置", padding=(16, 14, 16, 12), spacing=8)
         self.record_label = mono(CFG.record_dir, 11, TEXT2)
         dl.addLayout(self._dir_row("录制", self.record_label, lambda: self._pick_dir("record_dir")))
         self.transfer_label = mono(CFG.transfer_dir, 11, TEXT2)
         dl.addLayout(self._dir_row("接收", self.transfer_label, lambda: self._pick_dir("transfer_dir")))
         lay.addWidget(dcard)
+        lay.addStretch(1)
 
-        # ----------------------------------------------------------- 关于
-        acard, al, _ = card("关于", padding=(16, 14, 16, 14), spacing=6)
+    # ------------------------------------------------------------------ 关于
+    def _page_about(self) -> None:
+        _, lay = self._new_page("关于", "版本信息与本地运行说明。")
+        acard, al, _ = card("MirrorDeck", padding=(16, 14, 16, 14), spacing=6)
         al.addWidget(body(f"MirrorDeck v{VERSION}", 13))
         al.addWidget(
             mute(
@@ -348,13 +659,9 @@ class PrefsPage(QWidget):
                 11,
             )
         )
-        al.addWidget(mute("本地运行，不上传任何画面、短信与相册内容。", 11))
+        al.addWidget(mute("本地运行，不上传任何画面、短信与照片内容。", 11))
         lay.addWidget(acard)
         lay.addStretch(1)
-
-        self.refresh_history()
-        self.refresh_components()
-        self._wm_changed()
 
     # --------------------------------------------------------------- helpers
     def _dir_row(self, label: str, value: QLabel, on_pick) -> QHBoxLayout:
@@ -478,6 +785,8 @@ class PrefsPage(QWidget):
             if w:
                 w.deleteLater()
         records = CFG.history
+        if hasattr(self, "nav_devices"):
+            self.nav_devices.set_badge(len(records))
         self.empty_hist.setVisible(not records)
         for i, rec in enumerate(records):
             if i:
@@ -492,7 +801,7 @@ class PrefsPage(QWidget):
                 w.deleteLater()
         st = tools.status()
         rows = [
-            ("adb", st.adb, "Android 调试桥：设备连接、短信、相册"),
+            ("adb", st.adb, "Android 调试桥：设备连接、短信、照片"),
             ("scrcpy", st.scrcpy, "投屏引擎：画面、控制、剪贴板与音频转发"),
             ("ffmpeg", st.ffmpeg, "伴侣端画面解码与录像编码"),
             ("ffplay", tools.locate_ffplay(), "伴侣端声音播放"),
@@ -550,6 +859,8 @@ class PrefsPage(QWidget):
             self.hd_panel.sync_from_cfg()
         self.refresh_history()
         self.refresh_components()
+        if hasattr(self, "search"):
+            self._on_search(self.search.text())
 
     # ---------------------------------------------------------------- 追剧
     def _on_cinema_changed(self) -> None:
@@ -561,14 +872,16 @@ class PrefsPage(QWidget):
         self.app.apply_cinema(changed=True)
 
     def focus_cinema(self) -> None:
-        """从投屏页的「追剧优化」按钮跳过来时，把卡片滚到视线里。"""
-        self.scroll.ensureWidgetVisible(self.cinema_card, 0, 10)
+        """从投屏页的「追剧优化」按钮跳过来时，切到画质页并滚到追剧卡片。"""
+        self._select(0)
+        self._scrolls[0].ensureWidgetVisible(self.cinema_card, 0, 10)
 
     # ---------------------------------------------------------------- 画质
     def focus_quality(self) -> None:
-        """从投屏页跳过来时，把画质卡片滚到视野里并短暂描边。"""
-        self.scroll.verticalScrollBar().setValue(0)
-        self.scroll.ensureWidgetVisible(self.quality_card, 0, 24)
-        card = self.quality_card
-        card.setStyleSheet(f"QFrame#Card {{ border: 1px solid {ACCENT}; }}")
-        QTimer.singleShot(1500, lambda: card.setStyleSheet(""))
+        """从投屏页跳过来时，切到画质页并短暂描边。"""
+        self._select(0)
+        self._scrolls[0].verticalScrollBar().setValue(0)
+        self._scrolls[0].ensureWidgetVisible(self.quality_card, 0, 24)
+        card_w = self.quality_card
+        card_w.setStyleSheet(f"QFrame#Card {{ border: 1px solid {ACCENT}; }}")
+        QTimer.singleShot(1500, lambda: card_w.setStyleSheet(""))

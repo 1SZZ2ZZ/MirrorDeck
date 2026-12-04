@@ -57,6 +57,34 @@ class ControlAccessibilityService : AccessibilityService() {
         performGlobalAction(action)
     }
 
+    /**
+     * 把文字塞进当前聚焦的输入框（电脑端「在手机上输入」走伴侣通道时用）。
+     * 只对可编辑节点生效，不读屏幕上的任何内容。
+     */
+    fun typeText(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
+        val editable = if (focused != null && focused.isEditable) focused else firstEditable(root)
+            ?: return false
+        val args = android.os.Bundle().apply {
+            putCharSequence(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                text
+            )
+        }
+        return editable.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun firstEditable(
+        node: android.view.accessibility.AccessibilityNodeInfo,
+    ): android.view.accessibility.AccessibilityNodeInfo? {
+        if (node.isEditable && node.isFocused) return node
+        for (i in 0 until node.childCount) {
+            firstEditable(node.getChild(i) ?: continue)?.let { return it }
+        }
+        return null
+    }
+
     private fun dispatch(path: Path, duration: Long) {
         val stroke = GestureDescription.StrokeDescription(path, 0, duration)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()

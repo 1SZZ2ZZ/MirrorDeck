@@ -33,6 +33,7 @@ abstract class TabPage(val act: MainActivity) {
     abstract val view: View
     open fun onShow() {}
     open fun onTick() {}
+    open fun onHide() {}
 }
 
 class MainActivity : AppCompatActivity() {
@@ -41,6 +42,9 @@ class MainActivity : AppCompatActivity() {
         /** 悬浮控件要回调"横竖屏切换""停止投屏"，同一个进程里直接拿当前界面。 */
         @Volatile
         var current: MainActivity? = null
+        /** App 是否真的在前台。current 只表示 Activity 还在，退到后台时并不为空。 */
+        @Volatile
+        var foreground = false
             private set
     }
 
@@ -57,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private val pages = LinkedHashMap<String, TabPage>()
     private val tabItems = HashMap<String, LinearLayout>()
     private var currentKey = "home"
+    private var lastPage = "home"
     private var pending: PairInfo? = null
 
     private val stateListener: (String, String, Boolean) -> Unit = { _, _, _ -> dispatchTick() }
@@ -115,6 +120,9 @@ class MainActivity : AppCompatActivity() {
         }
         // 电脑端「短信 / 相册」页要读这两类数据，先把权限要到手，否则那边只会看到空白
         askLibraryPermissions()
+        // 打开过一次就把「后台待命」常驻起来：之后 App 切后台/被划掉，
+        // 电脑点手电筒、勿扰、查找手机也能直接落到手机上
+        BridgeService.start(this)
     }
 
     private fun askLibraryPermissions() {
@@ -137,18 +145,50 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         current = this
+        foreground = true
         CastState.listener = stateListener
         CastState.metricsListener = metricsListener
+        // 从系统权限框/相册回来，相机页要重新开预览
+        if (currentKey == "camera") pages["camera"]?.onShow()
         dispatchTick()
     }
 
     override fun onPause() {
+        foreground = false
         if (CastState.listener === stateListener) CastState.listener = null
         if (CastState.metricsListener === metricsListener) CastState.metricsListener = null
+        // 退到后台就释放摄像头，别让相机指示灯一直亮
+        if (currentKey == "camera") pages["camera"]?.onHide()
         super.onPause()
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == CameraPage.REQ_CAMERA) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                pages["camera"]?.onShow()
+            } else {
+                toast("没有相机权限，打不开取景")
+            }
+        }
+    }
+
+    @Deprecated("系统返回键：相机页先退回上一页")
+    override fun onBackPressed() {
+        if (currentKey == "camera") {
+            goBackFromCamera()
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
     override fun onDestroy() {
+        foreground = false
         if (current === this) current = null
         super.onDestroy()
     }
@@ -215,6 +255,8 @@ class MainActivity : AppCompatActivity() {
         pages["files"] = FilesPage(this)
         pages["settings"] = SettingsPage(this)
         pages["mine"] = MinePage(this)
+        // 相机不是 Tab：从首页右上角进，进去后隐藏底栏做全屏取景
+        pages["camera"] = CameraPage(this)
         for ((key, page) in pages) {
             val holder = FrameLayout(this).apply {
                 addView(page.view, FrameLayout.LayoutParams(
@@ -248,13 +290,26 @@ class MainActivity : AppCompatActivity() {
 
     fun openPage(key: String) {
         if (pages[key] == null) return
+        if (key == currentKey) {
+            if (key != "camera") pages[key]?.onShow()
+            return
+        }
+        pages[currentKey]?.onHide()
+        if (currentKey != "camera") lastPage = currentKey
         currentKey = key
         for ((k, page) in pages) {
             val shown = k == key
             page.view.parent?.let { (it as? View)?.visibility = if (shown) View.VISIBLE else View.GONE }
             if (shown) page.onShow()
         }
+        // 相机页要整块画面，不留底部导航
+        bottomBar.visibility = if (key == "camera") View.GONE else View.VISIBLE
         paintTabs()
+    }
+
+    /** 相机左上角返回：回到进来之前那一页。 */
+    fun goBackFromCamera() {
+        openPage(if (lastPage == "camera") "home" else lastPage)
     }
 
     fun page(key: String): TabPage? = pages[key]

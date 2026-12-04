@@ -45,7 +45,7 @@ class SettingsPage(act: MainActivity) : TabPage(act) {
 
         q.addView(Ui.divider(act))
 
-        q.addView(Ui.row(act, "帧率", "追剧 30 帧够用，游戏/滑动选 60", Ui.Segmented(
+        q.addView(Ui.row(act, "帧率", "追剧 30 帧够用，游戏/滑动选 60（本机编码器封顶 60）", Ui.Segmented(
             act, listOf("30", "60"), if (prefs.fps >= 60) 1 else 0,
         ) { i ->
             prefs.fps = if (i == 1) 60 else 30

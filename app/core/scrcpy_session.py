@@ -6,6 +6,7 @@ import ctypes.wintypes as wt
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -31,6 +32,7 @@ def build_args(
     max_side: int,
     record_path: Path | None = None,
     audio_source: str = "output",
+    borderless: bool = True,
 ) -> list[str]:
     args: list[str] = ["--serial", serial, f"--window-title={title}"]
     if max_side > 0:
@@ -38,6 +40,8 @@ def build_args(
     args += ["--max-fps", str(int(hd.get("fps", 30)))]
     args += ["--video-bit-rate", f"{int(hd.get('bitrate_mbps', 16))}M"]
     args += ["--video-codec", str(hd.get("codec", "h264"))]
+    # 让 scrcpy 每秒把真实帧率写进日志文件，首页状态卡用它显示实时 FPS。
+    args += ["--print-fps"]
     # 编码器出错时 scrcpy 默认会"自动降一档分辨率再试"，画质就这么被悄悄砍掉了。
     # 我们要的是真清晰：宁可报错让用户看见，也不要无声无息地变糊。
     args += ["--no-downsize-on-error"]
@@ -55,7 +59,8 @@ def build_args(
         args += ["--no-clipboard-autosync"]
     if record_path:
         args += ["--record", str(record_path)]
-    args += ["--window-borderless"]
+    if borderless:
+        args += ["--window-borderless"]
     return args
 
 
@@ -75,6 +80,19 @@ class ScrcpySession(QObject):
         self._adb: Path | None = None
         self._serial = ""
         self._vol_restore: int | None = None
+        # 不在后台线程里读 scrcpy 的 stdout：Windows 上这条管道和 Qt 的
+        # 输入同步调用撞在一起时，会以 0x8001010d 把整个进程带走。
+        # 画面由 scrcpy 窗口自己画，进程状态用定时器轮询就够了。
+        self._watch = QTimer(self)
+        self._watch.setInterval(300)
+        self._watch.timeout.connect(self._watch_proc)
+        # scrcpy 的 stdout 不接到管道，而是落到临时文件；只读文件，不碰管道，
+        # 既避开 0x8001010d，又能拿到 --print-fps 的真实帧率。
+        self._stats_path: Path | None = None
+        self._stats_pos = 0
+        self._stats_timer = QTimer(self)
+        self._stats_timer.setInterval(900)
+        self._stats_timer.timeout.connect(self._read_stats_file)
 
     # --------------------------------------------------------------- state
     def running(self) -> bool:
@@ -177,6 +195,30 @@ class ScrcpySession(QObject):
         self._set_media_volume(self._adb, self._serial, value)
 
     # --------------------------------------------------------------- start
+    def _kill_stale(self, adb: Path, serial: str) -> None:
+        """清掉上一次没退干净的 scrcpy / 手机端 server。
+
+        残留会话会占着手机编码器，新会话一连上就 code=2；先把它们清掉，
+        再做一次连接，比让用户看到“连不上”更好。
+        """
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "scrcpy.exe"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=tools.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                timeout=5,
+            )
+        except Exception:
+            pass
+        try:
+            tools.run(
+                [str(adb), "-s", serial, "shell", "pkill -f com.genymobile.scrcpy.Server"],
+                timeout=3,
+            )
+        except Exception:
+            pass
+
     def start(
         self,
         serial: str,
@@ -185,6 +227,7 @@ class ScrcpySession(QObject):
         max_side: int,
         title: str,
         record_path: Path | None = None,
+        borderless: bool = True,
     ) -> tuple[bool, str]:
         exe = tools.locate_scrcpy()
         if exe is None:
@@ -193,9 +236,10 @@ class ScrcpySession(QObject):
         if adb is None:
             return False, "未找到 adb.exe"
         self.title = title
+        self._kill_stale(adb, serial)
         sdk = self._device_sdk(adb, serial)
         audio_source = "playback" if sdk >= 33 else "output"
-        args = build_args(serial, hd, perms, title, max_side, record_path, audio_source)
+        args = build_args(serial, hd, perms, title, max_side, record_path, audio_source, borderless)
         native = self._native_panel(adb, serial)
         self._log_quality(native, max_side, hd)
         if perms.get("audio", True):
@@ -209,31 +253,86 @@ class ScrcpySession(QObject):
         env["ADB"] = str(adb)
         cmd = [str(exe)] + args
         self.log.emit("$ scrcpy " + " ".join(args))
+        self._stats_pos = 0
+        self._stats_timer.stop()
+        self._stats_path = Path(tempfile.gettempdir()) / "mirrordeck-scrcpy-fps.log"
+        stats_stream = None
         try:
+            self._stats_path.write_bytes(b"")
+            stats_stream = open(self._stats_path, "wb", buffering=0)
             self.proc = subprocess.Popen(
                 cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stdout=stats_stream,
+                stderr=subprocess.DEVNULL,
                 cwd=str(exe.parent),
                 env=env,
                 creationflags=tools.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
         except OSError as exc:
             self.proc = None
+            if stats_stream is not None:
+                stats_stream.close()
             return False, str(exc)
+        finally:
+            if stats_stream is not None:
+                stats_stream.close()
+        # 4K 投屏时 scrcpy 自己也要解码/渲染，和主界面抢 CPU 会让按钮、滚动发涩。
+        # 把投屏进程降到「低于正常」，主界面优先，画面本身仍然按 30fps 跑。
+        if os.name == "nt" and self.proc is not None:
+            try:
+                k32 = ctypes.windll.kernel32
+                handle = k32.OpenProcess(0x0200, False, self.proc.pid)  # PROCESS_SET_INFORMATION
+                if handle:
+                    k32.SetPriorityClass(handle, 0x00004000)  # BELOW_NORMAL_PRIORITY_CLASS
+                    k32.CloseHandle(handle)
+            except Exception:
+                pass
         self.started.emit()
-        self._spawn_reader(self.proc)
+        self._watch.start()
+        self._stats_timer.start()
         return True, ""
 
     # ---------------------------------------------------------------- pump
     def _spawn_reader(self, proc: subprocess.Popen) -> None:
-        """stdout 必须在后台线程里读。
+        """保留给旧调用方；当前不再读 scrcpy 的 stdout。"""
+        return
 
-        以前是在主线程 `while True: readline()`，scrcpy 只要没吐新行就永远阻塞，
-        界面直接假死——插上线点连接就“卡到无响应”的根因就是这里。
-        """
-        th = threading.Thread(target=self._read_stream, args=(proc,), daemon=True, name="scrcpy-stdout")
-        th.start()
+    def _watch_proc(self) -> None:
+        """轮询 scrcpy 进程；不碰 stdout 管道，避免 Windows 输入同步异常。"""
+        proc = self.proc
+        if proc is None:
+            self._watch.stop()
+            return
+        code = proc.poll()
+        if code is None:
+            return
+        self._watch.stop()
+        self._stats_timer.stop()
+        self.proc = None
+        self._embed_hwnd = None
+        if code > 2**31 - 1:
+            code -= 2**32
+        self.stopped.emit(code)
+        self._restore_volume()
+
+    def _read_stats_file(self) -> None:
+        path = self._stats_path
+        if path is None:
+            return
+        try:
+            with open(path, "rb") as fh:
+                fh.seek(self._stats_pos)
+                data = fh.read()
+                self._stats_pos = fh.tell()
+            if not data:
+                return
+            text = data.decode("utf-8", "replace")
+            # scrcpy 的格式是「INFO: 30 fps」，旧版本也有「fps: 30」的写法
+            hits = re.findall(r"fps:\s*([\d.]+)|([\d.]+)\s+fps", text)
+            if hits:
+                self.stats.emit(float(hits[-1][0] or hits[-1][1]))
+        except (OSError, ValueError):
+            pass
 
     def _read_stream(self, proc: subprocess.Popen) -> None:
         try:
@@ -272,7 +371,11 @@ class ScrcpySession(QObject):
 
     def stop(self) -> None:
         if not self.proc:
+            self._watch.stop()
+            self._stats_timer.stop()
             return
+        self._watch.stop()
+        self._stats_timer.stop()
         proc, self.proc = self.proc, None
         self._embed_hwnd = None
         try:

@@ -328,6 +328,19 @@ class IconView(
                 path.moveTo(3.4f, 7f); path.lineTo(10f, 7f); path.lineTo(11.6f, 4.8f); path.lineTo(16f, 4.8f)
                 canvas.drawPath(path, p)
             }
+            "flip-camera" -> {
+                canvas.drawRoundRect(RectF(3.4f, 8.2f, 20.6f, 19.8f), 3f, 3f, p)
+                path.moveTo(8.8f, 8.2f); path.lineTo(9.8f, 6.4f)
+                path.lineTo(14.2f, 6.4f); path.lineTo(15.2f, 8.2f)
+                canvas.drawPath(path, p)
+                val lens = RectF(8.4f, 11.4f, 15.6f, 18.6f)
+                canvas.drawArc(lens, 200f, 130f, false, p)
+                path.moveTo(14.4f, 11.4f); path.lineTo(16f, 11.8f); path.lineTo(15.3f, 13.4f)
+                canvas.drawPath(path, p)
+                canvas.drawArc(lens, 20f, 130f, false, p)
+                path.moveTo(9.6f, 18.6f); path.lineTo(8f, 18.2f); path.lineTo(8.7f, 16.6f)
+                canvas.drawPath(path, p)
+            }
             "image" -> {
                 canvas.drawRoundRect(RectF(3.4f, 4.8f, 20.6f, 19.2f), 3f, 3f, p)
                 canvas.drawCircle(8.6f, 9.6f, 1.7f, p)

@@ -6,7 +6,7 @@ import os
 import time
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -29,8 +29,9 @@ from ...settings import CFG
 from .. import icons
 from ..cinema import CinemaOverlay
 from ..home_widgets import GuideDialog, QuickCard, SwitchRow, ToggleTile
-from ..player_card import NowPlayingCard
-from ..theme import ACCENT, ACCENT_HOVER, ACCENT_SOFT, BORDER, BORDER2, ERR, OK, TEXT, TEXT2, TEXT3, mono_font
+from ..notif_history import NotifHistoryDialog
+from ..notif_options import NotificationOptionsDialog
+from ..theme import ACCENT, ACCENT_HOVER, ACCENT_SOFT, BORDER, ERR, OK, TEXT, TEXT2, TEXT3, mono_font
 from ..video_canvas import VideoCanvas
 from ..widgets import Chip, EmptyState, HLine, IconButton, StatCell, StatusDot, ToggleSwitch
 
@@ -341,18 +342,20 @@ def _app_color(pkg: str) -> str:
 
 
 class _NotifRow(QFrame):
-    """一条通知：左边应用色块，右边应用·时间、标题、正文，悬停出现清除。"""
+    """一条通知：左边应用色块，右边应用·时间、标题、正文，右侧复制/选项/清除。"""
 
-    def __init__(self, item: dict, on_dismiss, icon: QPixmap | None = None, parent=None):
+    def __init__(self, item: dict, on_dismiss, on_copy, on_options, icon: QPixmap | None = None, parent=None):
         super().__init__(parent)
         self.key = str(item.get("key") or "")
         self.pkg = str(item.get("pkg") or "")
         self.setObjectName("NotifRow")
+        self.setFrameShape(QFrame.NoFrame)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setStyleSheet(
             "QFrame#NotifRow { background: transparent; border: none; border-radius: 9px; }"
             "QFrame#NotifRow:hover { background: #171C24; }"
+            "QFrame#NotifRow QLabel { background: transparent; border: none; }"
         )
         row = QHBoxLayout(self)
         row.setContentsMargins(8, 7, 6, 7)
@@ -388,17 +391,33 @@ class _NotifRow(QFrame):
             col.addWidget(lab_body)
         row.addLayout(col, 1)
 
-        self.btn_close = QPushButton("✕")
-        self.btn_close.setFixedSize(18, 18)
-        self.btn_close.setCursor(Qt.PointingHandCursor)
-        self.btn_close.setToolTip("从电脑上移除这条通知")
-        self.btn_close.setStyleSheet(
-            f"QPushButton {{ background: transparent; border: none; color: {TEXT3}; font-size: 11px; }}"
-            f"QPushButton:hover {{ color: {TEXT}; }}"
-        )
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(1)
+        self.btn_copy = self._action("copy", "复制通知内容")
+        self.btn_options = self._action("more", "这个应用的通知选项")
+        self.btn_close = self._action("close", "从电脑上移除这条通知")
+        self.btn_copy.clicked.connect(lambda: on_copy(item))
+        self.btn_options.clicked.connect(lambda: on_options(item))
         self.btn_close.clicked.connect(lambda: on_dismiss(self.key))
-        self.btn_close.hide()
-        row.addWidget(self.btn_close, 0, Qt.AlignTop)
+        for b in (self.btn_copy, self.btn_options, self.btn_close):
+            actions.addWidget(b)
+        row.addLayout(actions, 0)
+        row.setAlignment(actions, Qt.AlignTop)
+
+    def _action(self, name: str, tip: str) -> QPushButton:
+        b = QPushButton()
+        b.setFixedSize(24, 24)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setIcon(icons.icon(name, 14, TEXT3))
+        b.setIconSize(QSize(14, 14))
+        b.setToolTip(tip)
+        b.setStyleSheet(
+            "QPushButton { background: transparent; border: none; border-radius: 6px; }"
+            "QPushButton:hover { background: #232B36; }"
+            "QPushButton:pressed { background: #2C3542; }"
+        )
+        return b
 
     def _set_badge(self, icon: QPixmap | None, app: str) -> None:
         """有真图标就画图标，没有就退回应用色块 + 首字。"""
@@ -414,14 +433,6 @@ class _NotifRow(QFrame):
 
     def set_icon(self, icon: QPixmap | None, app: str) -> None:
         self._set_badge(icon, app)
-
-    def enterEvent(self, e) -> None:  # noqa: N802
-        self.btn_close.show()
-        super().enterEvent(e)
-
-    def leaveEvent(self, e) -> None:  # noqa: N802
-        self.btn_close.hide()
-        super().leaveEvent(e)
 
 
 def _round_icon(pm: QPixmap, size: int = 26) -> QPixmap:
@@ -548,7 +559,7 @@ class _StagePanel(QWidget):
         lay.addLayout(btns)
 
         lay.addSpacing(14)
-        self.note = QLabel("手机画面在独立的「手机画面」窗口里，关掉那个窗口就会断开连接。")
+        self.note = QLabel("手机画面在独立的「手机画面」窗口里，关掉只是收起画面，投屏不会断。")
         self.note.setObjectName("Mute")
         self.note.setWordWrap(True)
         lay.addWidget(self.note)
@@ -649,6 +660,12 @@ class CastPage(QWidget):
         self._conn_timer.setInterval(1000)
         self._conn_timer.timeout.connect(self._tick_conn)
 
+        # 手机权限/开关状态：连着的时候定期问一次，授权后锁会自动消失
+        self._phone_timer = QTimer(self)
+        self._phone_timer.setInterval(7000)
+        self._phone_timer.timeout.connect(self._poll_phone_state)
+        self._phone_timer.start()
+
         # 控制条
         bar = QWidget()
         bar.setFixedHeight(56)
@@ -733,8 +750,8 @@ class CastPage(QWidget):
         left.addWidget(self.banner)
         left.addWidget(self._build_hero())
         left.addLayout(self._build_quick_row())
-        left.addWidget(self._build_notif_card(), 1)
-        left.addStretch(0)
+        left.addWidget(self._build_notif_card(), 0)
+        left.addStretch(1)
 
         side_box = QWidget()
         side_box.setFixedWidth(344)
@@ -875,7 +892,6 @@ class CastPage(QWidget):
         self.btn_link.setStyleSheet("font-size: 11px; padding: 0 12px;")
         self.btn_link.clicked.connect(self.app.connect_usb)
         self.btn_link.hide()
-        chips.addWidget(self.btn_link)
 
         self._battery = None
         col.addLayout(chips)
@@ -889,31 +905,18 @@ class CastPage(QWidget):
         self.stat_latency = StatCell("电池", "—")
         for c in (self.stat_fps, self.stat_bitrate, self.stat_latency):
             meta.addWidget(c)
+        # 断开按钮贴着电量放，和参考图的箭头位置一致
+        meta.addSpacing(10)
+        meta.addWidget(self.btn_link, 0, Qt.AlignVCenter)
         meta.addStretch(1)
         col.addLayout(meta)
 
         row.addLayout(col, 1)
-        row.addWidget(self._build_media_box(card), 0)
 
         # 兼容旧逻辑：这两处 refresh 会写，但不再占版面
         self.q_hint = _mute("")
         self.q_hint.hide()
         return card
-
-    def _build_media_box(self, parent=None) -> QFrame:
-        # 参考项目的 NowPlaying 1:1 搬过来（app/ui/player_card.py）
-        self.player = NowPlayingCard(self.app, parent)
-        self.player.expandedChanged.connect(self._on_player_expanded)
-        return self.player
-
-    def _on_player_expanded(self, on: bool) -> None:
-        """播放器展开时把顶卡放高一点，不然展开的音量条会被裁掉。"""
-        card = getattr(self, "hero_card", None)
-        if card is None:
-            return
-        extra = 124 if on else 0
-        card.setMaximumHeight(196 + extra)
-        card.setMinimumHeight(176 + extra)
 
     def _build_quick_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -932,37 +935,43 @@ class CastPage(QWidget):
 
     def _on_quick_cast(self) -> None:
         if self.app.engine:
-            self.app.show_float_view()
+            pic = getattr(self.app, "picture", None)
+            if pic is not None and not pic.isVisible():
+                # 刚才把画面窗口收起来了：点「投屏」先把它叫回来
+                pic.open_for()
+            else:
+                self.app.show_float_view()
         else:
             self.app.connect_usb()
 
     def _build_notif_card(self) -> QFrame:
+        # 参考项目首页的「通知」卡：标题在左，暂停/历史在右，没消息时只留
+        # 一行「没有通知」。不再用居中的大图标和说明，卡片也不会被拉伸。
         card = _DashCard(pad=(16, 14, 16, 14), spacing=10)
         head = QHBoxLayout()
         head.setSpacing(8)
         t = QLabel("通知")
-        t.setStyleSheet(f"color: {TEXT3}; font-size: 11.5px; font-weight: 600; letter-spacing: .4px;")
+        t.setStyleSheet(f"color: {TEXT2}; font-size: 12.5px; font-weight: 600; letter-spacing: .3px;")
         head.addWidget(t)
         self.notif_count = _mute("", 11)
         head.addWidget(self.notif_count)
         head.addStretch(1)
 
-        pause_label = QLabel("暂停弹窗")
-        pause_label.setStyleSheet(f"color: {TEXT2}; font-size: 11.5px;")
-        head.addWidget(pause_label)
-        self.sw_pause = ToggleSwitch(checked=CFG.notify_toast)
-        self.sw_pause.setToolTip("关掉后，手机新通知只在列表里出现，不再弹 Windows 通知")
-        self.sw_pause.toggled.connect(self._set_notify_pause)
-        head.addWidget(self.sw_pause)
+        self.btn_pause = QPushButton("暂停弹窗")
+        self.btn_pause.setCursor(Qt.PointingHandCursor)
+        self.btn_pause.setIconSize(QSize(14, 14))
+        self.btn_pause.setToolTip("暂停后，手机新通知只在列表里出现，不再弹 Windows 通知")
+        self.btn_pause.clicked.connect(self._toggle_notify_pause)
+        head.addWidget(self.btn_pause)
 
-        self.chip_perm = QPushButton("通知使用权")
-        self.chip_perm.setCursor(Qt.PointingHandCursor)
-        self.chip_perm.setStyleSheet(
-            "QPushButton { background: #1A1F26; border: 1px solid #262E38; border-radius: 11px;"
-            " color: #8B95A4; font-size: 10.5px; padding: 2px 10px; }"
-            "QPushButton:hover { color: #D2D8E2; border-color: #35404D; }"
-        )
-        self.chip_perm.clicked.connect(self._open_notif_settings)
+        self.btn_history = QPushButton("历史记录")
+        self.btn_history.setCursor(Qt.PointingHandCursor)
+        self.btn_history.setIcon(icons.icon("history", 14, TEXT2))
+        self.btn_history.setIconSize(QSize(14, 14))
+        self.btn_history.setToolTip("最近收到的通知")
+        self.btn_history.clicked.connect(self._show_notif_history)
+        self.btn_history.hide()
+        head.addWidget(self.btn_history)
 
         self.btn_clear_notifs = QPushButton("全部清除")
         self.btn_clear_notifs.setCursor(Qt.PointingHandCursor)
@@ -972,37 +981,19 @@ class CastPage(QWidget):
             f"QPushButton:hover {{ color: {TEXT}; }}"
         )
         self.btn_clear_notifs.clicked.connect(self._clear_notifs)
+        self.btn_clear_notifs.hide()
         head.addWidget(self.btn_clear_notifs)
         card.body.addLayout(head)
 
-        perm_row = QHBoxLayout()
-        perm_row.setContentsMargins(0, 0, 0, 0)
-        perm_row.addWidget(self.chip_perm, 0, Qt.AlignLeft)
-        perm_row.addStretch(1)
-        card.body.addLayout(perm_row)
-
         self.notif_empty = QWidget()
-        empty = QVBoxLayout(self.notif_empty)
+        empty = QHBoxLayout(self.notif_empty)
         empty.setContentsMargins(0, 0, 0, 0)
-        empty.setSpacing(8)
-        empty.addStretch(1)
-        empty_icon = QLabel()
-        empty_icon.setPixmap(icons.pixmap("bell", 24, "#3C4653"))
-        empty_icon.setAlignment(Qt.AlignCenter)
-        empty.addWidget(empty_icon)
-        empty_title = QLabel("还没有收到手机通知")
-        empty_title.setAlignment(Qt.AlignCenter)
+        empty.setSpacing(0)
+        empty_title = QLabel("没有通知")
         empty_title.setStyleSheet(f"color: {TEXT2}; font-size: 12.5px;")
-        empty.addWidget(empty_title)
-        empty_sub = _mute(
-            "手机上开着「MirrorDeck 通知使用权」，微信、短信、外卖的推送就会实时出现在这里",
-            11,
-        )
-        empty_sub.setWordWrap(True)
-        empty_sub.setAlignment(Qt.AlignCenter)
-        empty.addWidget(empty_sub)
+        empty.addWidget(empty_title, 0, Qt.AlignLeft)
         empty.addStretch(1)
-        card.body.addWidget(self.notif_empty, 1)
+        card.body.addWidget(self.notif_empty, 0)
 
         self.notif_host = QWidget()
         self.notif_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -1011,14 +1002,16 @@ class CastPage(QWidget):
         self.notif_col.setSpacing(2)
         self.notif_col.setAlignment(Qt.AlignTop)
         card.body.addWidget(self.notif_host, 0)
-        card.body.addStretch(1)
         self.notif_host.hide()
+        self._notif_history: list[dict] = []
+        self._sync_notify_pause()
 
         # 日志照常收，只是不再摆到首页；要看就点「打开日志文件」
         self.log_view = self._build_log_view()
         self.log_view.setParent(self)
         self.log_view.hide()
 
+        card.setMinimumHeight(96)
         self._notifs: list[dict] = []
         self._notif_rows: list[_NotifRow] = []
         self._notif_sig: list[tuple] = []
@@ -1047,7 +1040,10 @@ class CastPage(QWidget):
             "text": str(msg.get("text") or ""),
             "ts": msg.get("ts") or msg.get("time") or 0,
         }
+        if self._notify_rule(item["pkg"]) == "hidden":
+            return
         self._take_icon(item["pkg"], msg.get("icon"))
+        self._remember_notif(item)
         self._notif_hidden.discard(key)
         self._notifs = [n for n in self._notifs if n["key"] != key]
         self._notifs.insert(0, item)
@@ -1057,7 +1053,10 @@ class CastPage(QWidget):
 
     def sync_notifications(self, items: list[dict]) -> None:
         """USB 通道：整表快照，变了才重画，免得每秒都在闪。"""
-        clean = [n for n in items if n.get("key")]
+        clean = [
+            n for n in items
+            if n.get("key") and self._notify_rule(str(n.get("pkg") or "")) != "hidden"
+        ]
         alive = {n["key"] for n in clean}
         # 手机上真的没了，就把它从"我点过 ✕"里忘掉，下次同 key 再来还能显示
         self._notif_hidden &= alive
@@ -1067,6 +1066,8 @@ class CastPage(QWidget):
             return
         self._notif_sig = sig
         self._notifs = shown
+        for n in shown:
+            self._remember_notif(n)
         self._render_notifs()
 
     def remove_notification(self, key: str) -> None:
@@ -1077,6 +1078,81 @@ class CastPage(QWidget):
             self._render_notifs()
 
     # ------------------------------------------------------------ 应用图标
+    def _remember_notif(self, item: dict) -> None:
+        key = str(item.get("key") or "")
+        if not key:
+            return
+        if self._notify_rule(str(item.get("pkg") or "")) == "hidden":
+            return
+        history = getattr(self, "_notif_history", None)
+        if history is None:
+            self._notif_history = history = []
+        if any(str(h.get("key") or "") == key for h in history):
+            return
+        history.insert(0, dict(item))
+        del history[40:]
+        self._sync_history_button()
+
+    def _sync_history_button(self) -> None:
+        """有历史才显示入口；清空后消失，下一条通知来了再出现。"""
+        btn = getattr(self, "btn_history", None)
+        if btn is not None:
+            btn.setVisible(bool(getattr(self, "_notif_history", [])))
+
+    def _clear_notif_history(self) -> None:
+        getattr(self, "_notif_history", []).clear()
+        self._sync_history_button()
+
+    def _notify_rule(self, pkg: str) -> str:
+        return str(getattr(CFG, "notify_rules", {}).get(pkg or "", "show") or "show")
+
+    def _set_notify_rule(self, pkg: str, rule: str) -> None:
+        if rule not in ("show", "quiet", "hidden"):
+            rule = "show"
+        if not hasattr(CFG, "notify_rules"):
+            CFG.notify_rules = {}
+        if pkg:
+            CFG.notify_rules[pkg] = rule
+        else:
+            CFG.notify_rules.pop("", None)
+        CFG.save()
+        if rule == "hidden":
+            self._notifs = [n for n in self._notifs if str(n.get("pkg") or "") != pkg]
+            self._notif_history = [
+                n for n in getattr(self, "_notif_history", []) if str(n.get("pkg") or "") != pkg
+            ]
+            self._notif_sig = []
+            self._render_notifs()
+            self._sync_history_button()
+
+    def _copy_notif(self, item: dict, mode: str = "all") -> None:
+        title = str(item.get("title") or "").strip()
+        text = str(item.get("text") or "").strip()
+        parts = [text] if mode == "text" else [title, text]
+        data = "\n".join(p for p in parts if p).strip()
+        if not data:
+            return
+        QGuiApplication.clipboard().setText(data)
+        self.app.toast("已复制", "ok")
+
+    def _show_notif_options(self, item: dict) -> None:
+        old = getattr(self, "_notif_options_dialog", None)
+        if old is not None:
+            old.close()
+        pkg = str(item.get("pkg") or "")
+        dlg = NotificationOptionsDialog(
+            self,
+            item,
+            self._notify_rule(pkg),
+            on_rule=lambda rule: self._set_notify_rule(pkg, rule),
+            on_copy=lambda mode: self._copy_notif(item, mode),
+        )
+        self._notif_options_dialog = dlg
+        dlg.finished.connect(lambda _=0: setattr(self, "_notif_options_dialog", None))
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
     def _take_icon(self, pkg: str, raw) -> None:
         """伴侣通道把图标 base64 一起推过来了。"""
         if not pkg or pkg in self._icons or not raw:
@@ -1163,7 +1239,7 @@ class CastPage(QWidget):
                 self.notif_col.addWidget(sep)
                 self._notif_rows.append(sep)
             icon = self._icon_for(str(item.get("pkg") or ""))
-            row = _NotifRow(item, self._dismiss_notif, icon)
+            row = _NotifRow(item, self._dismiss_notif, self._copy_notif, self._show_notif_options, icon)
             self.notif_col.addWidget(row)
             self._notif_rows.append(row)
         n = len(self._notifs)
@@ -1465,8 +1541,58 @@ class CastPage(QWidget):
     def _set_notify_pause(self, on: bool) -> None:
         CFG.notify_toast = bool(on)
         CFG.save()
+        self._sync_notify_pause()
+
+    def _sync_notify_pause(self) -> None:
+        btn = getattr(self, "btn_pause", None)
+        if btn is None:
+            return
+        paused = not bool(CFG.notify_toast)
+        btn.setText("恢复弹窗" if paused else "暂停弹窗")
+        btn.setIcon(icons.icon("bell", 14, ACCENT if paused else TEXT2))
+        btn.setStyleSheet(
+            "QPushButton {"
+            f" background: {ACCENT_SOFT if paused else 'transparent'};"
+            f" border: none; border-radius: 8px; color: {ACCENT if paused else TEXT2};"
+            " font-size: 11.5px; padding: 3px 7px; }"
+            f"QPushButton:hover {{ color: {TEXT if not paused else ACCENT_HOVER};"
+            f" background: {ACCENT_SOFT if paused else 'transparent'}; }}"
+        )
+        hist = getattr(self, "btn_history", None)
+        if hist is not None:
+            hist.setStyleSheet(
+                "QPushButton {"
+                f" background: transparent; border: none; color: {TEXT2};"
+                " font-size: 11.5px; padding: 3px 5px; }"
+                f"QPushButton:hover {{ color: {TEXT}; }}"
+            )
+
+    def _toggle_notify_pause(self) -> None:
+        CFG.notify_toast = not bool(CFG.notify_toast)
+        CFG.save()
+        self._sync_notify_pause()
+        self.app.toast("弹窗已暂停" if not CFG.notify_toast else "弹窗已恢复", "ok")
+
+    def _show_notif_history(self) -> None:
+        """参考项目的历史 Sheet：标题、搜索、列表、清空、完成。"""
+        items = list(getattr(self, "_notif_history", []))
+        dlg = NotifHistoryDialog(
+            self,
+            items,
+            icon_for=self._icon_for,
+            on_clear=self._clear_notif_history,
+        )
+        self._notif_dialog = dlg
+        dlg.finished.connect(lambda _=0: setattr(self, "_notif_dialog", None))
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _open_notif_settings(self) -> None:
+        if not self._adb_ok():
+            self._phone("settings", panel="notif")
+            self.app.toast("已在手机上打开「通知使用权」设置")
+            return
         self._shell(
             "am start -a android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS",
             lambda _o: self.app.toast("已在手机上打开「通知使用权」设置"),
@@ -1477,11 +1603,19 @@ class CastPage(QWidget):
         dev = getattr(self.app, "device", None)
         return getattr(dev, "serial", "") or ""
 
+    def _adb_ok(self) -> bool:
+        """只有真正走数据线（engine=adb）时才用 adb shell。
+
+        无线伴侣模式下 device.serial 可能还留着上一次的串号，直接调 adb
+        会打到不存在的设备上，严重时整个进程被 COM 异常带崩。
+        """
+        return getattr(self.app, "engine", "") == "adb" and bool(self._serial())
+
     def _shell(self, cmd: str, done=None) -> None:
-        serial = self._serial()
-        if not serial:
-            self.app.toast("先连上手机再做这个", "err")
+        if not self._adb_ok():
+            self.app.toast("这条指令需要数据线连接", "err")
             return
+        serial = self._serial()
         bridge = getattr(self.app, "bridge", None)
         if bridge is None:
             return
@@ -1490,6 +1624,74 @@ class CastPage(QWidget):
             done or (lambda _o: None),
             lambda m: self.app.toast(f"操作失败：{m}", "err"),
         )
+
+    def _phone(self, act: str, done=None, quiet: bool = False, **kw) -> None:
+        """走伴侣通道让手机端做事（手电筒/勿扰/响铃/跳设置/打字）。"""
+        server = getattr(self.app, "server", None)
+        if server is None or not server.is_connected():
+            # 没有伴侣通道时走数据线广播，手电筒/响铃这些也能用
+            if self._adb_ok():
+                self._phone_broadcast(act, done, **kw)
+            elif not quiet:
+                self.app.toast("手机端 App 没连上，先扫码连一次", "err")
+            return
+        bridge = getattr(self.app, "bridge", None)
+        if bridge is None:
+            return
+
+        def run():
+            return server.request("phone", 8.0, act=act, **kw)
+
+        def ok(msg):
+            if done is not None:
+                done(msg)
+            else:
+                self._phone_reply(msg)
+
+        bridge.call(
+            run,
+            ok,
+            (lambda _m: None) if quiet else (lambda m: self.app.toast(f"手机没响应：{m}", "err")),
+        )
+
+    def _phone_broadcast(self, act: str, done=None, **kw) -> None:
+        parts = [f"am broadcast -a com.yingchuang.cast.PHONE --es act {act}"]
+        if "on" in kw:
+            parts.append("--ez on true" if kw["on"] else "--ez on false")
+        for key in ("panel", "text", "url"):
+            if kw.get(key):
+                safe = str(kw[key]).replace("'", "").replace('"', "")
+                parts.append(f"--es {key} '{safe}'")
+        cmd = "; ".join(parts)
+
+        def ok(_o: str) -> None:
+            if done is not None:
+                done({"ok": True})
+            else:
+                self._phone_reply({"ok": True})
+
+        self._shell(cmd, ok)
+
+    def _phone_reply(self, msg) -> None:
+        if msg.get("ok"):
+            return
+        if msg.get("msg"):
+            self.app.toast(str(msg.get("msg")), "err")
+        if msg.get("need") == "accessibility":
+            self._phone("settings", panel="accessibility")
+
+    def _toggle_torch(self) -> None:
+        want = not self.tg_torch.is_on()
+
+        def done(msg) -> None:
+            if msg.get("ok"):
+                self.tg_torch.set_on(want)
+                self.tg_torch.set_locked(False)
+                return
+            self.tg_torch.set_on(not want)
+            self._phone_reply(msg)
+
+        self._phone("torch", done, on=want)
 
     def _build_phone_card(self) -> QFrame:
         card = _DashCard(pad=(16, 14, 16, 14), spacing=10)
@@ -1514,16 +1716,10 @@ class CastPage(QWidget):
         self.tg_ap = ToggleTile("hotspot", "热点")
 
         self.tg_dnd.clicked.connect(self._toggle_dnd)
-        self.tg_torch.clicked.connect(
-            lambda: self.app.toast("手电筒要手机端配合，当前版本还没接上")
-        )
+        self.tg_torch.clicked.connect(self._toggle_torch)
         self.tg_wifi.clicked.connect(self._toggle_wifi)
         self.tg_bt.clicked.connect(self._toggle_bt)
-        self.tg_ap.clicked.connect(
-            lambda: self.app.toast("热点要手机端配合，当前版本还没接上")
-        )
-        self.tg_torch.set_locked(True, "需要手机端支持")
-        self.tg_ap.set_locked(True, "需要手机端支持")
+        self.tg_ap.clicked.connect(self._toggle_hotspot)
 
         for tile in (self.tg_dnd, self.tg_torch, self.tg_wifi, self.tg_bt, self.tg_ap):
             row.addWidget(tile, 1)
@@ -1556,22 +1752,56 @@ class CastPage(QWidget):
 
     def _toggle_dnd(self) -> None:
         want = not self.tg_dnd.is_on()
-        cmd = "cmd notification set_dnd on" if want else "cmd notification set_dnd off"
-        self.tg_dnd.set_on(want)
-        self._shell(cmd, lambda _o: None)
+
+        def done(msg) -> None:
+            if msg.get("ok"):
+                self.tg_dnd.set_on(want)
+                self.tg_dnd.set_locked(False)
+                return
+            self.tg_dnd.set_on(not want)
+            self._phone_reply(msg)
+
+        if self._adb_ok():
+            self.tg_dnd.set_on(want)
+            self._shell("cmd notification set_dnd on" if want else "cmd notification set_dnd off")
+        else:
+            self._phone("dnd", done, on=want)
 
     def _toggle_wifi(self) -> None:
         want = not self.tg_wifi.is_on()
-        self.tg_wifi.set_on(want)
-        self._shell("svc wifi enable" if want else "svc wifi disable", lambda _o: None)
+        if self._adb_ok():
+            self.tg_wifi.set_on(want)
+            self._shell("svc wifi enable" if want else "svc wifi disable")
+        else:
+            # 无线时只能把系统面板推到手机上，开关由用户点；别先把灯点亮
+            self._phone("settings", self._after_panel, panel="wifi")
+            self.app.toast("已请求手机打开 Wi-Fi 设置")
 
     def _toggle_bt(self) -> None:
         want = not self.tg_bt.is_on()
-        self.tg_bt.set_on(want)
-        self._shell("svc bluetooth enable" if want else "svc bluetooth disable", lambda _o: None)
+        if self._adb_ok():
+            self.tg_bt.set_on(want)
+            self._shell("svc bluetooth enable" if want else "svc bluetooth disable")
+        else:
+            self._phone("settings", self._after_panel, panel="bt")
+            self.app.toast("已请求手机打开蓝牙设置")
+
+    def _toggle_hotspot(self) -> None:
+        self._phone("settings", self._after_panel, panel="hotspot")
+        self.app.toast("已请求手机打开热点设置（Android 不允许第三方直接开关热点）")
+
+    def _after_panel(self, msg) -> None:
+        """面板类操作没有立即结果：失败就提示，成功就过一会儿重新读一次真实状态。"""
+        if not (msg or {}).get("ok"):
+            self._phone_reply(msg or {})
+        for delay in (700, 2600, 6000):
+            QTimer.singleShot(delay, self._refresh_phone_state)
 
     def _refresh_phone_state(self) -> None:
-        if not self._serial():
+        if not self._adb_ok():
+            server = getattr(self.app, "server", None)
+            if server is not None and server.is_connected():
+                self._phone("status", self._apply_phone_state, quiet=True)
             return
         cmd = (
             "settings get global wifi_on; "
@@ -1587,6 +1817,12 @@ class CastPage(QWidget):
                 self.tg_bt.set_on(parts[1] == "1")
             if len(parts) >= 3 and parts[2].isdigit():
                 self.tg_dnd.set_on(parts[2] not in ("0", ""))
+            # 有线时也问一次手机端权限，锁才不会误判
+            server = getattr(self.app, "server", None)
+            if server is not None and server.is_connected():
+                self._phone("status", self._apply_phone_state)
+            else:
+                self._sync_locks()
 
         bridge = getattr(self.app, "bridge", None)
         if bridge is not None:
@@ -1596,18 +1832,52 @@ class CastPage(QWidget):
                 lambda _m: None,
             )
 
+    def _poll_phone_state(self) -> None:
+        if not self.isVisible():
+            return
+        # 没在投屏也可以问：手机端后台待命连着时，首页五个开关照样能显示真实状态
+        if not getattr(self, "_connected", False):
+            server = getattr(self.app, "server", None)
+            if server is None or not server.is_connected():
+                return
+        self._refresh_phone_state()
+
+    def _apply_phone_state(self, msg) -> None:
+        st = (msg or {}).get("state") or {}
+        if "wifi" in st:
+            self.tg_wifi.set_on(bool(st.get("wifi")))
+        if "bt" in st:
+            self.tg_bt.set_on(bool(st.get("bt")))
+        if "dnd" in st:
+            self.tg_dnd.set_on(bool(st.get("dnd")))
+        self._sync_locks((msg or {}).get("need") or {})
+
+    def _sync_locks(self, need=None) -> None:
+        """只有手机明确说「这个权限没给」才上锁；其余一律解锁。"""
+        need = need or {}
+        torch_locked = bool(need.get("camera"))
+        self.tg_torch.set_locked(
+            torch_locked,
+            "手机上还没给相机权限，点一下会弹授权" if torch_locked else "",
+        )
+        dnd_locked = bool(need.get("dnd"))
+        self.tg_dnd.set_locked(
+            dnd_locked,
+            "手机上还没给勿扰权限，点一下去开" if dnd_locked else "",
+        )
+        for tile in (self.tg_wifi, self.tg_bt, self.tg_ap):
+            tile.set_locked(False)
+
     # ---- 相机
     def _build_camera_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(10)
-        self.cam_continue = QuickCard("camera", "接续相机", lock="需要手机端")
-        self.cam_webcam = QuickCard("video", "手机作为摄像头", lock="需要手机端")
-        self.cam_continue.clicked.connect(
-            lambda: self.app.toast("摄像头推流要手机端配合，当前版本还没接上")
-        )
-        self.cam_webcam.clicked.connect(
-            lambda: self.app.toast("摄像头推流要手机端配合，当前版本还没接上")
-        )
+        self.cam_continue = QuickCard("camera", "接续相机")
+        self.cam_webcam = QuickCard("video", "手机作为摄像头")
+        self.cam_continue.setToolTip("把手机摄像头画面接到这台电脑（手机在后台采集，不用切 App）")
+        self.cam_webcam.setToolTip("把手机当成电脑摄像头：电脑上直接看手机镜头画面")
+        self.cam_continue.clicked.connect(lambda: self.app.start_phone_camera("back"))
+        self.cam_webcam.clicked.connect(lambda: self.app.start_phone_camera("back"))
         row.addWidget(self.cam_continue, 1)
         row.addWidget(self.cam_webcam, 1)
         return row
@@ -1686,8 +1956,16 @@ class CastPage(QWidget):
         text = self.type_input.text().strip()
         if not text:
             return
-        if not self._serial():
-            self.app.toast("先连上手机再输入", "err")
+        if not self._adb_ok():
+            self._phone(
+                "type",
+                lambda msg: self.app.toast(
+                    "已经打到手机当前输入框" if msg.get("ok") else str(msg.get("msg") or "没找到输入框"),
+                    "" if msg.get("ok") else "err",
+                ),
+                text=text,
+            )
+            self.type_input.clear()
             return
         # ADB 的 input text 只吃 ASCII，空格要写成 %s；中文走 ADBKeyboard 广播
         if all(ord(ch) < 128 for ch in text):
@@ -1735,7 +2013,7 @@ class CastPage(QWidget):
 
     def _load_chats(self) -> None:
         serial = self._serial()
-        if not serial or not hasattr(self, "chat_host"):
+        if not self._adb_ok() or not hasattr(self, "chat_host"):
             return
         bridge = getattr(self.app, "bridge", None)
         if bridge is None:
@@ -1807,13 +2085,24 @@ class CastPage(QWidget):
         self.app.toast("已把电脑剪贴板同步到手机")
 
     def _find_phone(self) -> None:
-        if not self._serial():
-            self.app.toast("先连上手机", "err")
+        server = getattr(self.app, "server", None)
+        if (server is None or not server.is_connected()) and not self._adb_ok():
+            self.app.toast("手机端 App 没连上，先把投屏连起来", "err")
             return
-        self._shell(
-            "input keyevent 224; cmd vibrator vibrate 1200",
-            lambda _o: self.app.toast("已让手机震动并亮屏"),
-        )
+        ringing = bool(getattr(self, "_ringing", False))
+        if not ringing:
+            self._ringing = True
+            self._phone(
+                "ring",
+                lambda msg: self.app.toast(
+                    "手机正在响铃，再点一次可停止" if msg.get("ok") else str(msg.get("msg") or "响铃失败"),
+                    "" if msg.get("ok") else "err",
+                ),
+                on=True,
+            )
+            return
+        self._ringing = False
+        self._phone("ring", lambda _m: self.app.toast("已停止响铃"), on=False)
 
     # ------------------------------------------------------------- refresh
     # ------------------------------------------------------------- 悬浮控件
@@ -1874,22 +2163,20 @@ class CastPage(QWidget):
         muted: bool = False,
     ) -> None:
         self.overlay.set_media(playing, position, duration, available)
-        card = getattr(self, "player", None)
-        if card is None:
-            return
-        card.update_media(
-            playing, position, duration, available, title, artist, app_name, volume, muted
-        )
 
     def append_log(self, line: str) -> None:
         self.log_view.appendPlainText(line[-160:])
-        doc = self.log_view.document()
-        while doc.blockCount() > 200:
-            cursor = self.log_view.textCursor()
-            cursor.movePosition(cursor.Start)
-            cursor.select(cursor.LineUnderCursor)
-            cursor.removeSelectedText()
-            cursor.deleteChar()
+        try:
+            doc = self.log_view.document()
+            while doc.blockCount() > 200:
+                cursor = self.log_view.textCursor()
+                cursor.movePosition(QTextCursor.MoveOperation.Start)
+                cursor.select(QTextCursor.SelectionType.LineUnderCursor)
+                cursor.removeSelectedText()
+                cursor.deleteChar()
+        except Exception:
+            # 日志窗口只是辅助信息，绝不能因为裁剪旧行把整个投屏进程带崩
+            pass
         self.log_view.verticalScrollBar().setValue(self.log_view.verticalScrollBar().maximum())
         # 时间线：去掉日期与 [模块] 前缀，只留时刻 + 一句人话
         stamp, body = "", line
@@ -1911,12 +2198,12 @@ class CastPage(QWidget):
         self.canvas.set_fill(cfg.cinema.fill_mode, cfg.cinema.subtitle_safe)
         summary = hd_summary(cfg.hd.to_dict())
         # 卡片里只放最短的一截，完整描述留给底部状态条
-        res = {"native": "原生", "custom": f"{cfg.hd.custom_side}p"}.get(
+        res = {"native": "原生", "4k": "4K", "custom": f"{cfg.hd.custom_side}p"}.get(
             cfg.hd.resolution, cfg.hd.resolution
         )
         self.q_summary.setText(f"{res} · {cfg.hd.fps}fps · {cfg.hd.bitrate_mbps}M")
         self.q_summary.setToolTip(summary)
-        side = max(0, {"native": 0, "1080p": 1920, "720p": 1280, "480p": 854}.get(cfg.hd.resolution, cfg.hd.custom_side))
+        side = max(0, {"native": 0, "4k": 3840, "1080p": 1920, "720p": 1280, "480p": 854}.get(cfg.hd.resolution, cfg.hd.custom_side))
         self.q_hint.setText(
             f"长边 {side}px" if side else "原生分辨率"
         )
@@ -1941,10 +2228,8 @@ class CastPage(QWidget):
             self.row_play_pc.switch.blockSignals(True)
             self.row_play_pc.switch.setChecked(cfg.perm("audio"))
             self.row_play_pc.switch.blockSignals(False)
-        if getattr(self, "sw_pause", None) is not None:
-            self.sw_pause.blockSignals(True)
-            self.sw_pause.setChecked(cfg.notify_toast)
-            self.sw_pause.blockSignals(False)
+        if getattr(self, "btn_pause", None) is not None:
+            self._sync_notify_pause()
         self._refresh_phone_state()
         self._load_chats()
 
@@ -2009,6 +2294,16 @@ class CastPage(QWidget):
             self.stage_panel.set_uptime(0)
             self._conn_timer.start()
             self.show_stage()
+            # ADB/scrcpy 通道没有现成码率回传，先按当前画质配置把目标值显示出来；
+            # 帧率稍后由 scrcpy --print-fps 的真实值覆盖。
+            try:
+                self.set_stats(
+                    fps=float(CFG.hd.fps),
+                    bitrate=int(CFG.hd.bitrate_mbps) * 1000,
+                )
+            except Exception:
+                # 统计块还没建好时也不要影响连接流程
+                pass
             self._refresh_phone_state()
             self._load_chats()
         else:
@@ -2040,6 +2335,7 @@ class CastPage(QWidget):
             self.stat_fps.set_value("—")
             self.stat_bitrate.set_value("—")
             self.stat_latency.set_value("—")
+            self._sync_locks()
         self._sync_buttons()
 
     # ------------------------------------------------------------ 状态面板

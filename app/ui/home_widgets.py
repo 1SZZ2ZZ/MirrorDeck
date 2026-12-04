@@ -106,7 +106,6 @@ class ToggleTile(QAbstractButton):
 
     def set_locked(self, locked: bool, tip: str = "") -> None:
         self._locked = locked
-        self.setEnabled(not locked)
         if tip:
             self.setToolTip(tip)
         self.update()
@@ -143,6 +142,10 @@ class ToggleTile(QAbstractButton):
         pm = icons.pixmap(self.icon_name, 19, ic)
         p.drawPixmap(QRectF((self.width() - 19) / 2, 11, 19, 19), pm,
                      QRectF(0, 0, pm.width(), pm.height()))
+        if self._locked:
+            lk = icons.pixmap("lock", 11, "#6B7484")
+            p.drawPixmap(QRectF(self.width() - 18, 5, 11, 11), lk,
+                         QRectF(0, 0, lk.width(), lk.height()))
         p.setPen(QColor(tc))
         p.setFont(_font(10.5))
         p.drawText(QRectF(2, 36, self.width() - 4, 18), Qt.AlignHCenter | Qt.AlignVCenter, self._text)
@@ -196,7 +199,7 @@ class GuideDialog(QDialog):
         ("勿扰 / Wi-Fi / 蓝牙", "数据线连接（走 ADB），部分机型需要额外权限"),
         ("热点", "需要手机端支持，当前版本未接入"),
         ("手电筒", "需要手机端支持，当前版本未接入"),
-        ("接续相机 / 作为摄像头", "需要手机端支持摄像头推流，当前版本未接入"),
+        ("接续相机 / 作为摄像头", "已连接手机；手机会在后台采集，电脑上直接出画面"),
         ("在手机上输入", "已连接手机；中文输入需要手机装输入法桥"),
         ("聊天", "已连接手机，并允许读取短信"),
     )

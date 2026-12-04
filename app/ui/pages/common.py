@@ -1,12 +1,14 @@
 """页面通用构件：卡片外壳、说明文字、键值行、页面标题。"""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+import time
+
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .. import icons
-from ..theme import TEXT, TEXT2, TEXT3, mono_font
+from ..theme import ACCENT, BG, TEXT, TEXT2, TEXT3, mono_font
 
 
 def mono(text: str = "", size: int = 12, color: str = TEXT2) -> QLabel:
@@ -86,7 +88,7 @@ def page_header(title: str, desc: str, right: QWidget | None = None) -> QWidget:
     box.setSpacing(3)
     t = QLabel(title)
     f = QFont("Microsoft YaHei UI")
-    f.setPixelSize(17)
+    f.setPixelSize(20)
     f.setWeight(QFont.DemiBold)
     t.setFont(f)
     box.addWidget(t)
@@ -97,3 +99,103 @@ def page_header(title: str, desc: str, right: QWidget | None = None) -> QWidget:
     if right is not None:
         lay.addWidget(right, 0, Qt.AlignVCenter)
     return w
+
+
+class _Ring(QWidget):
+    """参考项目 Spinner：270° 琥珀弧，900ms 转一圈。"""
+
+    def __init__(self, size: int = 24, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self._angle = 0
+        self._timer = QTimer(self)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._step)
+
+    def start(self) -> None:
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def stop(self) -> None:
+        self._timer.stop()
+
+    def _step(self) -> None:
+        self._angle = (self._angle - 12) % 360
+        self.update()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        pen = QPen(QColor(ACCENT))
+        pen.setWidthF(2.4)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        r = QRectF(2, 2, self.width() - 4, self.height() - 4)
+        p.drawArc(r, int(self._angle * 16), int(-270 * 16))
+        p.end()
+
+
+class LoadingOverlay(QWidget):
+    """页面加载时盖住旧内容，避免先闪一帧空白/旧数据。"""
+
+    def __init__(self, parent: QWidget, text: str = "正在加载…", top_inset: int = 0):
+        super().__init__(parent)
+        self._top_inset = max(0, int(top_inset))
+        self.setObjectName("LoadingOverlay")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(f"QWidget#LoadingOverlay {{ background: {BG}; border: none; }}")
+        self.setFocusPolicy(Qt.NoFocus)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addStretch(1)
+        self._ring = _Ring(24, self)
+        lay.addWidget(self._ring, 0, Qt.AlignHCenter)
+        lay.addSpacing(10)
+        label = QLabel(text)
+        label.setAlignment(Qt.AlignCenter)
+        label.setStyleSheet(f"color: {TEXT3}; font-size: 12px; background: transparent;")
+        lay.addWidget(label, 0, Qt.AlignHCenter)
+        lay.addStretch(1)
+
+        parent.installEventFilter(self)
+        self._shown_at = 0.0
+        self._seq = 0
+        self._sync_geometry()
+        self.hide()
+
+    def _sync_geometry(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        r = parent.rect()
+        self.setGeometry(r.x(), r.y() + self._top_inset, r.width(), max(0, r.height() - self._top_inset))
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.parentWidget() and event.type() == QEvent.Resize:
+            self._sync_geometry()
+        return super().eventFilter(obj, event)
+
+    def show_overlay(self) -> None:
+        self._seq += 1
+        self._shown_at = time.monotonic()
+        self._sync_geometry()
+        self.raise_()
+        self.show()
+        self._ring.start()
+
+    def hide_overlay(self, min_ms: int = 320) -> None:
+        """至少显示一小会儿，否则几十毫秒的本地读取会变成一次闪烁。"""
+        seq = self._seq
+        delay = min_ms - int((time.monotonic() - self._shown_at) * 1000)
+        if delay > 0:
+            QTimer.singleShot(delay, lambda: self._hide_if(seq))
+        else:
+            self._hide_if(seq)
+
+    def _hide_if(self, seq: int) -> None:
+        if seq != self._seq:
+            return
+        self._ring.stop()
+        self.hide()

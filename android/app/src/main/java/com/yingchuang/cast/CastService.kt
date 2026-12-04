@@ -24,6 +24,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
@@ -73,6 +74,11 @@ class CastService : Service() {
     private var inputSurface: Surface? = null
     private var audio: AudioCapture? = null
     private var drainThread: Thread? = null
+    private var videoSender: Thread? = null
+    /** 参考项目 NectarLink 的做法：视频只排 4 帧，满了就丢，绝不把编码器堵住。 */
+    private val videoQueue = java.util.concurrent.ArrayBlockingQueue<VideoFrame>(4)
+    @Volatile
+    private var dropUntilKeyframe = false
     private val pumping = AtomicBoolean(false)
     private val mainHandler = Handler(android.os.Looper.getMainLooper())
     private var heartbeat: Thread? = null
@@ -102,6 +108,11 @@ class CastService : Service() {
     private val session = java.util.concurrent.atomic.AtomicInteger(0)
     private var closing = false
     private var pendingConfig: JSONObject? = null
+    /** 拿到录屏授权后先等电脑的画质配置，避免先用旧尺寸起编码器再重建。 */
+    private var preparing = false
+    /** 4K 编码器起不来时只降一次，避免在同一个尺寸上反复撞。 */
+    private var upscaleFallbackTried = false
+    private var hdFallbackTried = false
 
     private var curHost = ""
     private var curPort = 8788
@@ -112,6 +123,8 @@ class CastService : Service() {
 
     @Volatile
     private var videoFrames = 0L
+
+    private data class VideoFrame(val data: ByteArray, val keyframe: Boolean)
 
     @Volatile
     private var videoBytes = 0L
@@ -592,13 +605,25 @@ class CastService : Service() {
             }
         }, mainHandler)
 
-        // 电脑端可能在 hello 之后就下发了清晰度配置，先压着，等编码器起来再应用
-        if (!startVideo()) return
-        startAudio()
+        // 电脑端在 hello 之后会立刻下发清晰度配置。先等一小会儿再起编码器：
+        // 之前先用旧尺寸起一次、收到 config 再停掉重建，用户看到的就是
+        // "刚连上画面卡住一两秒，然后才正常"。
+        preparing = true
+        mainHandler.postDelayed({ beginVideoAfterConfig() }, 350)
+    }
+
+    private fun beginVideoAfterConfig() {
+        if (closing || projection == null) {
+            preparing = false
+            return
+        }
+        preparing = false
         pendingConfig?.let { cfg ->
             pendingConfig = null
-            mainHandler.post { applyConfigFrom(cfg) }
+            applyConfigValues(cfg)
         }
+        if (!startVideo()) return
+        startAudio()
         sendJsonBg(JSONObject().apply {
             put("t", "start")
             put("w", outW)
@@ -619,37 +644,53 @@ class CastService : Service() {
         }
         val reasons = StringBuilder()
         for ((name, mime) in candidates) {
-            // 参数组合从“最想要”到“最保守”：带/不带 SPS/PPS 前缀、
-            // VFR 不被支持就退回固定帧率、HDR 不被支持就退回 SDR。
-            val tries = LinkedHashSet<Triple<Boolean, Boolean, Boolean>>()
-            tries.add(Triple(vfr, hdr, true))
-            tries.add(Triple(vfr, hdr, false))
-            if (vfr) {
-                tries.add(Triple(false, hdr, true))
-                tries.add(Triple(false, hdr, false))
+            // 和 NectarLink 一样只试必要的组合：先带 SPS/PPS 前缀，个别编码器
+            // 不接受就退回不带；再按用户选的 HDR，失败退回 SDR。固定帧率后
+            // 不再为 VFR 反复重建编码器。
+            val tries = if (hdr) {
+                listOf(true to true, false to true, true to false, false to false)
+            } else {
+                listOf(true to false, false to false)
             }
-            if (hdr) {
-                tries.add(Triple(vfr, false, true))
-                tries.add(Triple(vfr, false, false))
-            }
-            for ((useVfr, useHdr, prepend) in tries) {
+            for ((prepend, useHdr) in tries) {
                 try {
-                    encodeWith(name, mime, prepend, useVfr, useHdr)
+                    encodeWith(name, mime, prepend, useHdr)
                     if (name != codecName) {
                         Log.w(TAG, "编码器回退为 $name")
                         notify("这台手机不支持所选编码，已回退为 ${name.uppercase()}")
                     }
                     if (hdr && !useHdr) notify("这台手机的编码器不支持 HDR，已按普通画面推流")
-                    if (vfr && !useVfr) Log.w(TAG, "编码器不支持 VFR，已退回固定帧率")
                     return true
                 } catch (e: Exception) {
-                    Log.w(TAG, "startVideo $name vfr=$useVfr hdr=$useHdr prepend=$prepend failed", e)
+                    Log.w(TAG, "startVideo $name hdr=$useHdr prepend=$prepend failed", e)
                     reasons.append("${name.uppercase()}(${e.javaClass.simpleName}) ")
                     // 编码器不吃 CBR 时别在每次重试里再撞一次，直接退回 VBR
                     cbrOk = false
                     stopVideo()
+                    // 硬件编码器释放要一点时间；立刻重配经常还会报 CodecException
+                    runCatching { Thread.sleep(180) }
                 }
             }
+        }
+        if (sidePx >= 3840 && !upscaleFallbackTried) {
+            // 少数机型的编码器只支持 3840×2160 横屏，竖屏 4K 直接 configure 失败。
+            // 明确提示后再降一次，别让用户对着“4K”看黑屏，也别悄悄假装成功。
+            upscaleFallbackTried = true
+            sidePx = 2160
+            recomputeOutSize()
+            notify("这台手机的编码器不支持真 4K，已临时降到 2K；换 USB 或 5GHz Wi-Fi 再试")
+            Log.w(TAG, "4K encoder unsupported, fallback to ${outW}x${outH}")
+            return startVideo()
+        }
+        if (sidePx >= 1920 && !hdFallbackTried) {
+            // 1080p 硬件编码器被别的 App 占着时，先用 720p 把画面接上，
+            // 别让用户对着“编码器启动失败”直接断开。
+            hdFallbackTried = true
+            sidePx = 1280
+            recomputeOutSize()
+            notify("1080p 编码器启动失败，已临时降到 720p 重试")
+            Log.w(TAG, "1080p encoder unsupported, fallback to ${outW}x${outH}")
+            return startVideo()
         }
         val detail = "编码器启动失败：${reasons.toString().trim()}"
         CastState.update("无法启动编码", detail)
@@ -695,27 +736,34 @@ class CastService : Service() {
         return MediaCodec.createEncoderByType(mime)
     }
 
-    private fun encodeWith(name: String, mime: String, prepend: Boolean, useVfr: Boolean, useHdr: Boolean) {
+    private fun encodeWith(name: String, mime: String, prepend: Boolean, useHdr: Boolean) {
         val proj = projection ?: throw IllegalStateException("没有录屏授权")
         val format = MediaFormat.createVideoFormat(mime, outW, outH).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-            if (useVfr) {
-                // 跟随内容帧率：不指定固定帧率，只给一个上限。
-                // 视频是 24 帧就只出 24 帧，不会因为强行按 30 帧输出而重复帧、看着顿。
-                setInteger(MediaFormat.KEY_MAX_FPS_TO_ENCODER, 60)
-            } else {
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            }
-            // 关键帧 2 秒一个：1 秒太密，每秒都甩一个大包，TCP 缓冲一堵
-            // 后面的帧就排队，观感正好是"不卡，但一秒顿一下"。
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            // 屏幕千万不动的场景（看文档、停在菜单）编码器本来会一帧都不出，
-            // 电脑端只能看到"画面定住"，分不清是静止还是卡死。
-            // 让它每 200ms 重发上一帧：静止画面只有极小的 P 帧，代价可以忽略。
+            // 照 NectarLink 的编码参数：固定帧率，不跑 VFR。
+            // VFR 在 24 帧片源上只出 24 帧，静止时又靠补帧，节奏忽快忽慢；
+            // 固定 30/60 帧输出，电脑端收到的节奏才是稳定的。
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps.coerceIn(15, 60))
+            // 关键帧 10 秒一个。关键帧越大越容易在 TCP 上顶出一个尖峰，
+            // 原来 2 秒一个，追剧时每两秒就有一次可感知的顿挫。
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10)
+            // 静止画面每 100ms 补一帧，和参考项目一致；太稀会让电脑端误判卡死。
             runCatching {
-                setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 200_000)
+                setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
             }
+            // 实时编码：不重排、不攒 B 帧，解出来就是当前画面。
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching { setInteger(MediaFormat.KEY_LATENCY, 1) }
+            }
+            // 电脑端按 BT.709 / limited 转 RGB，颜色不会发灰或过曝。
+            setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+            setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+            setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
             // 码率控制用 CBR：VBR 遇到画面突变（追剧的打斗、镜头切换）会甩出尖峰，
             // 瞬时顶到平均码率的三四倍，链路上其他包一起排队，看着就是"轻微不流畅"。
             // 编码器不吃 CBR 时退回 VBR，并且记住别再试（cbrOk）。
@@ -763,6 +811,14 @@ class CastService : Service() {
         }
         // 注意：configure 失败后同一个 codec 实例不能复用，必须重新 create
         val codec = createEncoder(mime)
+        val sizeOk = runCatching {
+            codec.codecInfo.getCapabilitiesForType(mime)
+                .videoCapabilities.isSizeSupported(outW, outH)
+        }.getOrDefault(true)
+        if (!sizeOk) {
+            runCatching { codec.release() }
+            throw IllegalArgumentException("编码器不支持 ${outW}x${outH}")
+        }
         try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val surface = codec.createInputSurface()
@@ -783,6 +839,11 @@ class CastService : Service() {
             virtualDisplay = vd
             codecName = name
             pumping.set(true)
+            dropUntilKeyframe = false
+            videoQueue.clear()
+            // 发送和编码分开：编码线程只管出帧，发送线程慢的时候由 4 帧小队列丢帧，
+            // 不会把 MediaCodec 的输出缓冲堵住（堵住就是整条投屏卡死）。
+            videoSender = Thread({ sendLoop() }, "video-send").apply { isDaemon = true; start() }
             drainThread = Thread({ drainLoop(codec) }, "video-drain").apply { isDaemon = true; start() }
         } catch (e: Exception) {
             runCatching { codec.stop() }
@@ -791,7 +852,8 @@ class CastService : Service() {
         }
     }
 
-    private fun drainLoop(codec: MediaCodec) {        val info = MediaCodec.BufferInfo()
+    private fun drainLoop(codec: MediaCodec) {
+        val info = MediaCodec.BufferInfo()
         val gen = session.get()
         while (pumping.get()) {
             // 会话已经换了就别再往里塞旧编码器的数据
@@ -805,23 +867,15 @@ class CastService : Service() {
                             val bytes = ByteArray(info.size)
                             buf.position(info.offset)
                             buf.get(bytes, 0, info.size)
+                            val keyframe = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                             // 暂停、传文件、链路恢复期：这一帧直接丢，但仍要走 releaseOutputBuffer，
                             // 否则编码器的输出缓冲会被占满、整条流水线一起卡死。
                             if (paused || transferring || SystemClock.elapsedRealtime() < linkBusyUntil) {
                                 droppedFrames++
+                                dropUntilKeyframe = true
+                                requestSyncFrame(codec)
                             } else {
-                                // 每次都用当前的连接：重连之后帧要继续往新 socket 上发
-                                val t0 = SystemClock.elapsedRealtime()
-                                net?.sendVideo(bytes, 0, bytes.size)
-                                val cost = SystemClock.elapsedRealtime() - t0
-                                if (cost > 250) {
-                                    // 一次写卡了 250ms 以上，基本就是发送缓冲满了：
-                                    // 继续硬塞只会让心跳、拖动指令也排在后面，干脆先丢半秒。
-                                    linkBusyUntil = SystemClock.elapsedRealtime() + 500
-                                    Log.w(TAG, "link congested, dropping frames for 500ms (write=$cost ms)")
-                                }
-                                videoFrames++
-                                videoBytes += bytes.size.toLong()
+                                enqueueVideo(VideoFrame(bytes, keyframe), codec)
                             }
                         }
                     }
@@ -837,17 +891,86 @@ class CastService : Service() {
         }
     }
 
+    /**
+     * 参考 NectarLink 的 4 帧队列：网络跟不上时丢帧并要一个新关键帧，
+     * 而不是让旧帧排队。排队才是“越来越延迟、最后卡住”的根因。
+     */
+    private fun enqueueVideo(frame: VideoFrame, codec: MediaCodec) {
+        if (dropUntilKeyframe && !frame.keyframe) {
+            droppedFrames++
+            return
+        }
+        if (videoQueue.offer(frame)) {
+            if (frame.keyframe) dropUntilKeyframe = false
+            return
+        }
+        // 队列满了。关键帧就把旧的全清掉直接换新；普通帧就丢到下一个关键帧为止。
+        if (frame.keyframe) {
+            videoQueue.clear()
+            videoQueue.offer(frame)
+            dropUntilKeyframe = false
+        } else {
+            droppedFrames++
+            dropUntilKeyframe = true
+            requestSyncFrame(codec)
+        }
+    }
+
+    private fun requestSyncFrame(codec: MediaCodec?) {
+        if (codec == null) return
+        runCatching {
+            codec.setParameters(
+                android.os.Bundle().apply {
+                    putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                }
+            )
+        }
+    }
+
+    private fun sendLoop() {
+        while (pumping.get() || videoQueue.isNotEmpty()) {
+            val frame = runCatching {
+                videoQueue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }.getOrNull() ?: continue
+            if (!pumping.get()) break
+            if (paused || transferring || SystemClock.elapsedRealtime() < linkBusyUntil) {
+                droppedFrames++
+                continue
+            }
+            val t0 = SystemClock.elapsedRealtime()
+            net?.sendVideo(frame.data, 0, frame.data.size)
+            val cost = SystemClock.elapsedRealtime() - t0
+            if (cost > 250) {
+                // 一次写卡了 250ms 以上，基本就是发送缓冲满了：先丢半秒，
+                // 让心跳、拖动指令先走，别让它们排在视频包后面。
+                linkBusyUntil = SystemClock.elapsedRealtime() + 500
+                dropUntilKeyframe = true
+                requestSyncFrame(encoder)
+                Log.w(TAG, "link congested, dropping frames for 500ms (write=$cost ms)")
+            }
+            videoFrames++
+            videoBytes += frame.data.size.toLong()
+        }
+    }
+
     private fun stopVideo() {
         pumping.set(false)
+        videoQueue.clear()
+        videoSender?.interrupt()
+        videoSender?.join(600)
+        videoSender = null
         drainThread?.join(600)
         drainThread = null
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
+        // 先停编码器，再拆 Surface，最后放 VirtualDisplay。
+        // 反过来先放 Display 会把编码器的输出 Surface 一起抽走，下一次 configure
+        // 容易直接抛 CodecException（转屏、改清晰度时最常见）。
         runCatching { encoder?.stop() }
         runCatching { encoder?.release() }
         encoder = null
         runCatching { inputSurface?.release() }
         inputSurface = null
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
     }
 
     // ------------------------------------------------------------------ 音频
@@ -1033,8 +1156,8 @@ class CastService : Service() {
     private fun handleMessage(msg: JSONObject) {
         when (msg.optString("t")) {
             "config" -> {
-                if (projection == null) {
-                    // 编码器还没起来，先记下，等 startProjection 里再执行
+                if (projection == null || preparing) {
+                    // 编码器还没起来，先记下，等 beginVideoAfterConfig 里一次用对
                     pendingConfig = msg
                 } else {
                     applyConfigFrom(msg)
@@ -1071,6 +1194,7 @@ class CastService : Service() {
                     }, 300)
                 }
             }
+            "keyframe" -> requestSyncFrame(encoder)
             "reboot-encoder" -> {
                 // 电脑端发现画面停了（心跳还在、视频帧不来），让这边重开一次编码器。
                 // 切 4K、播放器抢解码器、HDR 切换之后编码器卡死，重开一次基本都能接上。
@@ -1091,6 +1215,7 @@ class CastService : Service() {
                     }
                 }, 250)
             }
+            "phone" -> handlePhone(msg)
             "media_cmd" -> {
                 val act = msg.optString("act")
                 val ratio = msg.optDouble("ratio", 0.0).toFloat()
@@ -1153,17 +1278,66 @@ class CastService : Service() {
         }
     }
 
+    /**
+     * 电脑端首页「手机控制」发来的指令：手电筒、勿扰、响铃、跳设置、打字、开链接。
+     * 一律回一条同 rid 的 {"t":"phone"}，电脑端按 ok/need/msg 决定提示。
+     */
+    private fun handlePhone(msg: JSONObject) {
+        val rid = msg.optInt("rid", 0)
+        val act = msg.optString("act")
+        mainHandler.post {
+            val reply = try {
+                when (act) {
+                    "status" -> PhoneControls.status(this)
+                    "torch" -> PhoneControls.torch(this, msg.optBoolean("on"))
+                    "dnd" -> PhoneControls.setDnd(this, msg.optBoolean("on"))
+                    "ring" -> {
+                        PhoneControls.ring(this, msg.optBoolean("on"))
+                        JSONObject().put("ok", true)
+                    }
+                    "settings" -> {
+                        val ok = PhoneControls.openPanel(this, msg.optString("panel"))
+                        JSONObject().put("ok", ok)
+                            .put("msg", if (ok) "已请求手机打开设置，没弹出就看一眼通知栏" else "打不开手机设置")
+                    }
+                    "type" -> PhoneControls.typeText(msg.optString("text"))
+                    "open" -> PhoneControls.openUrl(this, msg.optString("url"))
+                    else -> JSONObject().put("ok", false).put("msg", "手机端不认识这个操作")
+                }
+            } catch (e: Exception) {
+                JSONObject().put("ok", false).put("msg", e.message ?: "手机端执行失败")
+            }
+            reply.put("t", "phone").put("rid", rid)
+            sendJsonBg(reply)
+        }
+    }
+
+    private fun sideOf(msg: JSONObject): Int = when (msg.optString("resolution")) {
+        "4k" -> 3840
+        "1080p" -> 1920
+        "720p" -> 1280
+        "480p" -> 854
+        "custom" -> msg.optInt("custom_side", 1440)
+        else -> 0
+    }
+
+    /** 编码器还没起时先把参数落到字段上，让第一帧就用对的尺寸。 */
+    private fun applyConfigValues(msg: JSONObject) {
+        sidePx = sideOf(msg)
+        if (sidePx >= 3840) upscaleFallbackTried = false
+        if (sidePx >= 1920) hdFallbackTried = false
+        fps = msg.optInt("fps", fps).coerceIn(10, 60)
+        bitrate = msg.optInt("bitrate_mbps", bitrate / 1_000_000).coerceIn(1, 50) * 1_000_000
+        val c = msg.optString("codec", codecName)
+        if (c.isNotBlank()) codecName = c
+        recomputeOutSize()
+    }
+
     private fun applyConfigFrom(msg: JSONObject) {
         val newFps = msg.optInt("fps", fps)
         val newMbps = msg.optInt("bitrate_mbps", bitrate / 1_000_000)
         val newCodec = msg.optString("codec", codecName)
-        val side = when (msg.optString("resolution")) {
-            "1080p" -> 1920
-            "720p" -> 1280
-            "480p" -> 854
-            "custom" -> msg.optInt("custom_side", 1440)
-            else -> 0
-        }
+        val side = sideOf(msg)
         // 必须回主线程：MediaCodec 与 VirtualDisplay 都在主线程创建
         mainHandler.post { applyConfig(side, newFps, newMbps, newCodec) }
     }
@@ -1171,6 +1345,8 @@ class CastService : Service() {
     private fun applyConfig(sidePx: Int, newFps: Int, newMbps: Int, newCodec: String) {
         if (projection == null) return
         this.sidePx = sidePx
+        if (sidePx >= 3840) upscaleFallbackTried = false
+        if (sidePx >= 1920) hdFallbackTried = false
         val (targetW, targetH) = computeOutSize()
         val targetFps = newFps.coerceIn(10, 60)
         val targetBitrate = newMbps.coerceIn(1, 50) * 1_000_000
@@ -1445,7 +1621,13 @@ class CastService : Service() {
     /** 按长边目标算编码尺寸；长边目标不变，横竖屏只是把宽高对调。 */
     private fun computeOutSize(): Pair<Int, Int> {
         val longEdge = maxOf(screenW, screenH).coerceAtLeast(1)
-        val scale = if (sidePx > 0) min(1f, sidePx.toFloat() / longEdge) else 1f
+        val scale = when {
+            // 4K 是明确要求"真 4K"的档位：允许超过手机屏幕原生尺寸做上采样，
+            // 否则 1088×2400 的机器永远只能输出 979×2160，用户一眼就看出是假 4K。
+            sidePx >= 3840 -> sidePx.toFloat() / longEdge
+            sidePx > 0 -> min(1f, sidePx.toFloat() / longEdge)
+            else -> 1f
+        }
         return ((screenW * scale).toInt() / 2 * 2).coerceAtLeast(2) to
             ((screenH * scale).toInt() / 2 * 2).coerceAtLeast(2)
     }
@@ -1610,6 +1792,7 @@ class CastService : Service() {
         NotificationBridge.detach()
         session.incrementAndGet()
         pendingConfig = null
+        preparing = false
         audio?.stop(); audio = null
         stopVideo()
         if (notifyPc) {
@@ -1638,6 +1821,13 @@ class CastService : Service() {
 
 /** 手机端会话状态，供界面实时显示（服务线程写，主线程读）。 */
 object CastState {
+    /** 状态回调用主线程——服务里的重连线程也会 update，直接碰 View 会闪退。 */
+    private val uiHandler = Handler(Looper.getMainLooper())
+
+    private fun onUi(r: Runnable) {
+        if (Looper.myLooper() == Looper.getMainLooper()) r.run() else uiHandler.post(r)
+    }
+
     @Volatile
     var status: String = "未连接"
         private set
@@ -1664,7 +1854,7 @@ object CastState {
     /** 通知界面刷新指标（服务写、界面读）。 */
     fun setLatency(ms: Int) {
         latencyMs = ms
-        metricsListener?.invoke()
+        onUi { metricsListener?.invoke() }
     }
 
     @Volatile
@@ -1678,17 +1868,19 @@ object CastState {
     var notice: String = ""
 
     /** 主线程回调（状态文案）。 */
+    @Volatile
     var listener: ((String, String, Boolean) -> Unit)? = null
 
     /** 每秒的指标刷新，界面据此重画数字。 */
+    @Volatile
     var metricsListener: (() -> Unit)? = null
 
     fun update(s: String, d: String, a: Boolean = true) {
         status = s
         detail = d
         active = a
-        listener?.invoke(s, d, a)
-        metricsListener?.invoke()
+        val l = listener
+        onUi { l?.invoke(s, d, a); metricsListener?.invoke() }
     }
 
     fun metrics(fpsNow: Int, w: Int, h: Int, isPaused: Boolean) {
@@ -1696,12 +1888,12 @@ object CastState {
         width = w
         height = h
         paused = isPaused
-        metricsListener?.invoke()
+        onUi { metricsListener?.invoke() }
     }
 
     fun notice(text: String) {
         notice = text
-        metricsListener?.invoke()
+        onUi { metricsListener?.invoke() }
     }
 
     fun reset() = update("未连接", "在电脑上打开「MirrorDeck」→「配对」，手机扫码或点「附近的电脑」", false)

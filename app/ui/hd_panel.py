@@ -190,7 +190,7 @@ class HDPanel(QWidget):
         peak = QPushButton("一键拉满")
         peak.setCursor(Qt.PointingHandCursor)
         peak.setFixedHeight(28)
-        peak.setToolTip("原生分辨率 · 60fps · 50 Mbps · H.264：把手机端能给的都给满")
+        peak.setToolTip("原生分辨率 · 60fps · 50 Mbps · H.264：这台 CET-AL60 的硬件满帧")
         peak.clicked.connect(self._max_out)
         foot.addWidget(peak)
         self.saved_hint = QLabel("改动立即保存，不需要再点确定")
@@ -213,10 +213,12 @@ class HDPanel(QWidget):
         res = str(self.row_res.value())
         changed_res = res != getattr(self, "_last_res", res)
         self._last_res = res
-        # 切到原生时把码率一起抬起来：原生屏按 16 Mbps 发，等于自己把细节抹平，
-        # 用户看到的正是"选了原生还是糊"。用户手改码率不拦，只在切档那一下抬一次。
-        if changed_res and not self._syncing and res == "native" and int(self.row_bit.value()) < 24:
-            self.row_bit.set_value(32)
+        # 切到原生/4K 时把码率一起抬起来：高分辨率按 16 Mbps 发，等于自己把细节抹平，
+        # 用户看到的正是"选了 4K 还是糊"。用户手改码率不拦，只在切档那一下抬一次。
+        if changed_res and not self._syncing and res in ("native", "4k"):
+            floor = 32 if res == "native" else 50
+            if int(self.row_bit.value()) < floor:
+                self.row_bit.set_value(floor)
         self.custom_row.setVisible(res == "custom")
         self._refresh_summary()
         if self._syncing:
@@ -234,7 +236,7 @@ class HDPanel(QWidget):
         )
 
     def _max_out(self) -> None:
-        """一键拉满：原生分辨率 + 60fps + 最高码率 + 兼容性最好的 H.264。"""
+        """一键拉满：原生分辨率 + 60fps（本机编码器上限）+ 最高码率 + H.264。"""
         self._syncing = True
         try:
             self.row_res.set_value("native")
@@ -307,8 +309,8 @@ class HDPanel(QWidget):
             self.live.setVisible(False)
             return
         self.live.setText(
-            f"手机实到 {fps:.0f} fps（目标 {target}）。差在手机编码器或片源帧率——电影本身多是 24–25 帧，"
-            "锁 60 只是重复帧、白占带宽；想让这个数字真到 60，把分辨率降一档（1080p → 720p）。"
+            f"手机实到 {fps:.0f} fps（目标 {target}）。这台 CET-AL60 的硬件编码器实测封顶 60fps；"
+            "60 档会自动把长边收到 1600px 左右，避免 4K/原生尺寸把编码器压到卡死。"
         )
         self.live.setVisible(True)
 

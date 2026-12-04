@@ -177,7 +177,16 @@ class NavButton(QAbstractButton):
         self.setCursor(Qt.PointingHandCursor)
         self._hover = False
         self._badge = 0
+        self._light = False
         self.setToolTip(label)
+
+    def set_light(self, on: bool) -> None:
+        """消息页整页是暖白纸感，导航跟着换成浅色，别留一条黑边。"""
+        on = bool(on)
+        if on == self._light:
+            return
+        self._light = on
+        self.update()
 
     def set_badge(self, count: int) -> None:
         """右上角未读数；0 表示不显示。"""
@@ -203,19 +212,25 @@ class NavButton(QAbstractButton):
         on = self.isChecked()
         if on or self._hover:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#1E242D") if on else QColor(255, 255, 255, 10))
+            if self._light:
+                p.setBrush(QColor("#EFE0C9") if on else QColor("#F7EFE2"))
+            else:
+                p.setBrush(QColor("#1E242D") if on else QColor(255, 255, 255, 10))
             p.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 9, 9)
         if on:
-            p.setBrush(QColor(ACCENT))
+            p.setBrush(QColor("#D6A04A" if self._light else ACCENT))
             p.drawRoundedRect(QRectF(0, 18, 2.6, 20), 1.3, 1.3)
-        color = ACCENT if on else (TEXT2 if self._hover else TEXT3)
+        if self._light:
+            color = "#A9762F" if on else ("#6F6658" if self._hover else "#988D7D")
+        else:
+            color = ACCENT if on else (TEXT2 if self._hover else TEXT3)
         px = icons.pixmap(self.icon_name, 21, color)
         p.drawPixmap(int((self.width() - 21) / 2), 10, px)
         f = QFont("Microsoft YaHei UI")
         f.setPixelSize(11)
         f.setWeight(QFont.Medium if on else QFont.Normal)
         p.setFont(f)
-        p.setPen(QColor(TEXT if on else TEXT3))
+        p.setPen(QColor("#5C4A32" if self._light and on else ("#8C8376" if self._light else (TEXT if on else TEXT3))))
         p.drawText(QRectF(0, 34, self.width(), 16), Qt.AlignCenter, self.label)
         if self._badge > 0:
             txt = "9+" if self._badge > 9 else str(self._badge)
