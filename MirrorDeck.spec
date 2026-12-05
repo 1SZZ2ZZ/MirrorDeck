@@ -57,6 +57,12 @@ excludes = [
     "PySide6.QtHelp",
     "PySide6.QtUiTools",
     "PySide6.QtConcurrent",
+    "PIL.ImageFont",
+    "PIL.ImageCms",
+    "PIL.ImageTk",
+    "PIL.ImageQt",
+    "ssl",
+    "_ssl",
     "tkinter",
     "unittest",
     "pydoc",
@@ -80,7 +86,7 @@ a = Analysis(
     runtime_hooks=[],
     excludes=excludes,
     noarchive=False,
-    optimize=0,
+    optimize=2,
 )
 pyz = PYZ(a.pure)
 

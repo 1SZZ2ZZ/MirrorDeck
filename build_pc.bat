@@ -16,7 +16,7 @@ if not exist "%PY%" (
 )
 
 echo.
-echo [1/3] 检查 PyInstaller
+echo [1/5] 检查 PyInstaller
 "%PY%" -m PyInstaller --version >nul 2>nul
 if errorlevel 1 (
     echo      没装，正在安装...
@@ -28,7 +28,7 @@ if errorlevel 1 (
     )
 )
 
-echo [2/4] 打包
+echo [2/5] 打包
 rem 程序开着会占住 dist 里的旧文件，PyInstaller 清目录时会失败
 tasklist /fi "imagename eq MirrorDeck.exe" 2>nul | find /i "MirrorDeck.exe" >nul
 if not errorlevel 1 (
@@ -47,13 +47,16 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [3/4] 瘦身
+echo [3/5] 瘦身
 "%PY%" tools\slim_pack.py dist\pc\MirrorDeck
 if errorlevel 1 (
     echo [!] 瘦身没跑成，包还能用，只是体积大
 )
 
-echo [4/4] 压一个分发 zip
+echo [4/5] 可选压缩 numpy OpenBLAS
+"%PY%" tools\upx_openblas.py dist\pc\MirrorDeck
+
+echo [5/5] 压一个分发 zip
 "%PY%" tools\make_dist_zip.py dist\pc\MirrorDeck
 
 echo.

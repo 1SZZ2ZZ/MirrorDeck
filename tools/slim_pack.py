@@ -19,13 +19,24 @@ DROP = [
     # 已排除模块残留的 DLL
     # QtNetwork 是必需依赖：app/main.py 用 QLocalServer 做单实例，PyInstaller
     # 不会因为“只是间接用到”就提示，删掉后双击直接 ImportError: QtNetwork。
-    # QtSvg 供图标/imageformats 插件读取 SVG，也保留。
+    # 图标只有 .ico/.png，QtSvg 和 svg 插件都不需要。
     "PySide6/Qt6Pdf.dll",
     "PySide6/Qt6Qml.dll",
     "PySide6/Qt6Quick.dll",
-    # Pillow 的冷门解码器，二维码只用到 PNG
+    "PySide6/Qt6Svg.dll",
+    "PySide6/plugins/iconengines",
+    "PySide6/plugins/imageformats/qsvg.dll",
+    # 程序没有 HTTPS / TLS，只走本地 TCP/UDP 和 QLocalServer；
+    # 去掉 Qt 的 OpenSSL 后端和 libssl，libcrypto 仍留给 hashlib。
+    "PySide6/plugins/tls",
+    "libssl-3-x64.dll",
+    "_ssl.pyd",
+    # Pillow 只做文档扫描，不用字体、色彩管理和 Tk 绑定
     "PIL/_avif*.pyd",
     "PIL/_webp*.pyd",
+    "PIL/_imagingft*.pyd",
+    "PIL/_imagingcms*.pyd",
+    "PIL/_imagingtk*.pyd",
     # 图片格式插件：只留 ico/jpeg，其余删
     "PySide6/plugins/imageformats/qgif.dll",
     "PySide6/plugins/imageformats/qtiff.dll",
@@ -36,6 +47,12 @@ DROP = [
     # 平台插件只留 windows
     "PySide6/plugins/platforms/qminimal.dll",
     "PySide6/plugins/platforms/qoffscreen.dll",
+    "PySide6/plugins/platforms/qdirect2d.dll",
+    # Qt 的触控/网络信息插件，桌面投屏用不到
+    "PySide6/plugins/generic",
+    "PySide6/plugins/networkinformation",
+    # 没装 pywin32，这个目录是误收集
+    "pywin32_system32",
     # scrcpy 的依赖 DLL 在 _internal 根上多留了一份，scrcpy.exe 用自己目录里的那份
     "avcodec-*.dll",
     "avformat-*.dll",
