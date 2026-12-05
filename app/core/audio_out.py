@@ -17,7 +17,10 @@ from PySide6.QtCore import QObject, Signal
 
 from . import tools
 
-MAX_QUEUE_BYTES = 2 * 1024 * 1024
+# ffplay 自己还会缓冲一小段；这里只留约 0.5 秒（128 kbps AAC）的应急队列。
+# 之前给到 2 MB，网络/解码一卡就会把十几秒前的声音排在后面，
+# 表现就是「已经翻到下一个视频，电脑还在放上一个视频的声音」。
+MAX_QUEUE_BYTES = 8 * 1024
 
 
 class AudioPlayer(QObject):
@@ -32,7 +35,11 @@ class AudioPlayer(QObject):
         self._queued = 0
         self._closed = False
         self._writer: threading.Thread | None = None
+        # 每次 start/stop 递增；旧写线程看到代数变了就退出，
+        # 避免重启 ffplay 后两个线程同时抢同一个队列。
+        self._generation = 0
         self._last_start = 0.0
+        self._last_flush = 0.0
 
     def available(self) -> bool:
         return tools.locate_ffplay() is not None
@@ -52,6 +59,10 @@ class AudioPlayer(QObject):
             "-hide_banner", "-loglevel", "quiet",
             "-nodisp", "-autoexit", "-nostats",
             "-volume", str(int(self._volume * 100)),
+            # 只做解码器低延迟，不加 -fflags nobuffer：
+            # 后者会让 ffplay 在管道/文件上读到 EOF 就提前退出。
+            "-flags", "low_delay",
+            "-avioflags", "direct",
             "-f", "aac", "-probesize", "65536", "-analyzeduration", "0",
             "pipe:0",
         ]
@@ -68,8 +79,13 @@ class AudioPlayer(QObject):
             self.failed.emit(str(exc))
             return False
         self._closed = False
+        self._generation += 1
         self._last_start = time.time()
-        self._writer = threading.Thread(target=self._write_loop, daemon=True)
+        gen = self._generation
+        proc = self._proc
+        self._writer = threading.Thread(
+            target=self._write_loop, args=(gen, proc), daemon=True
+        )
         self._writer.start()
         return True
 
@@ -93,49 +109,69 @@ class AudioPlayer(QObject):
                 self._queued -= len(self._queue.popleft())
             self._cv.notify()
 
-    def _write_loop(self) -> None:
+    def _write_loop(self, gen: int, proc: subprocess.Popen | None) -> None:
         while True:
             with self._cv:
                 while not self._queue and not self._closed:
                     self._cv.wait(0.3)
-                if self._closed:
+                if self._closed or gen != self._generation:
                     return
                 chunk = self._queue.popleft()
                 self._queued -= len(chunk)
-            proc = self._proc
             if not proc or not proc.stdin:
                 return
             try:
                 proc.stdin.write(chunk)
                 proc.stdin.flush()
             except (BrokenPipeError, OSError, ValueError):
-                # ffplay 挂了：清空积压，等下一次 start() 或重启
-                self._closed = True
+                # 只结束自己这一代；不能把刚重启的新 ffplay 一起判死。
+                if gen == self._generation:
+                    self._closed = True
                 return
+
+    def flush(self) -> None:
+        """丢弃已经排队但还没放出来的旧声音，并从当前这一帧重新起播。
+
+        短视频上下滑时，画面立刻切到新视频，音频却可能还在 ffplay 的管道/设备
+        缓冲里，听起来就是「上一个视频的声音还没断」。这里直接重启 ffplay，
+        用几十毫秒的接缝换掉整段旧音频。
+        """
+        if self._closed or not self.running():
+            return
+        now = time.time()
+        # 连续滑动时不要每一帧都重启，避免把新视频的开头也切碎。
+        if now - self._last_flush < 0.45:
+            return
+        self._last_flush = now
+        self.start(self._volume)
 
     def stop(self) -> None:
         self._closed = True
+        self._generation += 1
         with self._cv:
             self._queue.clear()
             self._queued = 0
             self._cv.notify_all()
         proc, self._proc = self._proc, None
-        self._writer = None
-        if not proc:
-            return
-        try:
-            if proc.stdin:
-                proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            proc.terminate()
-        except Exception:
-            pass
-        try:
-            proc.wait(timeout=2)
-        except Exception:
+        writer, self._writer = self._writer, None
+        if proc:
             try:
-                proc.kill()
+                if proc.stdin:
+                    proc.stdin.close()
             except Exception:
                 pass
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        # 等旧写线程真正退出再返回，否则 start() 会立刻把 _closed 置回 False，
+        # 旧线程可能继续从同一个队列里取数据，造成重启后声音重复/丢帧。
+        if writer is not None and writer is not threading.current_thread():
+            writer.join(timeout=0.6)

@@ -11,8 +11,8 @@ android {
         applicationId = "com.yingchuang.cast"
         minSdk = 29
         targetSdk = 34
-        versionCode = 36
-        versionName = "1.7.3"
+        versionCode = 37
+        versionName = "1.7.4"
     }
 
     // 签名配置必须先于 buildTypes 声明，Kotlin DSL 是即时求值的

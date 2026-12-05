@@ -541,24 +541,21 @@ class CastService : Service() {
         }, "cast-heartbeat").apply { isDaemon = true; start() }
     }
 
-    /** 每秒把发送帧数回报到界面 —— 0 帧就说明编码器没出画面，问题不在网络。 */
+    /** 每 500ms 推一次播放状态（换视频要尽快让电脑清旧音频），帧率仍按 1 秒统计。 */
     private fun startStats(mySession: Int) {
         Thread({
             var last = 0L
-            var first = true
+            var lastStat = System.currentTimeMillis()
             while (!closing && session.get() == mySession) {
                 try {
-                    Thread.sleep(1000)
+                    Thread.sleep(500)
                 } catch (e: InterruptedException) {
                     return@Thread
                 }
                 if (closing || session.get() != mySession) return@Thread
                 val total = videoFrames
-                val delta = if (first) 0L else total - last
-                first = false
-                last = total
-                val mb = videoBytes / (1024 * 1024)
-                // 手机端播放进度：电脑端据此画进度条、支持拖动跳转
+                // 手机端播放进度：电脑端据此画进度条、支持拖动跳转；
+                // 刷短视频时也用它判断"换了一条"，及时丢掉上一段音频。
                 runCatching {
                     val snap = MediaBridge.inspect(this)
                     net?.sendJson(JSONObject().apply {
@@ -575,9 +572,16 @@ class CastService : Service() {
                         put("muted", snap.muted)
                     })
                 }
+                val now = System.currentTimeMillis()
+                if (now - lastStat < 1000) continue
+                val elapsed = (now - lastStat) / 1000.0
+                val delta = ((total - last) / elapsed).toInt()
+                last = total
+                lastStat = now
+                val mb = videoBytes / (1024 * 1024)
                 mainHandler.post {
                     if (closing || session.get() != mySession) return@post
-                    CastState.metrics(delta.toInt(), outW, outH, paused)
+                    CastState.metrics(delta, outW, outH, paused)
                     if (paused) {
                         // 暂停时不改写状态文案，恢复时再回到"正在投屏"
                     } else if (total == 0L) {
@@ -2026,7 +2030,9 @@ private class AudioCapture(
             ).coerceAtLeast(8192)
             record = AudioRecord.Builder()
                 .setAudioFormat(format)
-                .setBufferSizeInBytes(minBuf * 2)
+                // 采集缓冲只留一帧多一点：原来 minBuf*2 会在系统里先攒 80ms 左右，
+                // 刷短视频时这段延迟会跟着画面一起变成「上一段声音」。
+                .setBufferSizeInBytes(minBuf)
                 .setAudioPlaybackCaptureConfig(config)
                 .build()
             val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 48000, 2).apply {

@@ -13,25 +13,33 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.7.3.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.3/MirrorDeck-Setup-v1.7.3.exe) | 安装包，37.3 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Windows 10/11（免安装） | [`MirrorDeck-PC-v1.7.3.zip`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.3/MirrorDeck-PC-v1.7.3.zip) | 解压后双击 `MirrorDeck.exe` 即可用，51.6 MB，无需安装 |
-| Android 8.0+ | [`MirrorDeck-v1.7.3.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.3/MirrorDeck-v1.7.3.apk) | 手机端安装包，6.8 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.7.4.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.4/MirrorDeck-Setup-v1.7.4.exe) | 安装包，37.3 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Windows 10/11（免安装） | [`MirrorDeck-PC-v1.7.4.zip`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.4/MirrorDeck-PC-v1.7.4.zip) | 解压后双击 `MirrorDeck.exe` 即可用，51.6 MB，无需安装 |
+| Android 8.0+ | [`MirrorDeck-v1.7.4.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.4/MirrorDeck-v1.7.4.apk) | 手机端安装包，6.8 MB |
 
 免安装版也可以自己运行 `build_pc.bat` 生成 `dist\pc\MirrorDeck\`，整个目录拷走后双击 `MirrorDeck.exe`。
 
-> 两端版本号需一致（本次发行 **1.7.3**，Android `versionCode 36`）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（本次发行 **1.7.4**，Android `versionCode 37`）。Android 端包名 `com.yingchuang.cast`。
 
-![首页](docs/screenshots/10-home-window-v173.png)
+![首页](docs/screenshots/10-home-window-v174.png)
 
 | 配对 | 画质设置 |
 | --- | --- |
-| ![配对](docs/screenshots/11-pair-window-v173.png) | ![画质设置](docs/screenshots/12-settings-window-v173.png) |
+| ![配对](docs/screenshots/11-pair-window-v174.png) | ![画质设置](docs/screenshots/12-settings-window-v174.png) |
 
 ![通知页](docs/screenshots/14-notifications-v173.png)
 
 ---
 
 ## 更新日志
+
+### v1.7.4 — 修刷短视频时上一段声音残留
+
+- **换视频即清音频**：电脑端发现视频标题/时长变化，或进度突然回到开头，会重启音频播放，丢掉上一段视频积压的声音。
+- **伴侣通道专门降延迟**：Android 采集缓冲减半；PC 端音频应急队列从 2 MB 收到 8 KB；播放状态改 500ms 推送一次，换视频最迟半秒感知。
+- **ffplay 低延迟解码**：启用 `low_delay` 和 `avioflags direct`，不动设备音频缓冲，尽量避免爆音。
+- **USB / ADB 同步优化**：scrcpy 音频目标缓冲 50ms → 20ms；不录像时用 raw PCM，省掉 Opus 编解码帧缓冲。
+- 版本 1.7.4（PC 与 Android 对齐；Android `versionCode 37`）。
 
 ### v1.7.3 — 文件传输页重做
 
@@ -738,8 +746,8 @@ build-apk.bat
 
 | 命令 | 作用 |
 | --- | --- |
-| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（128.7 MB）+ `dist\MirrorDeck-PC-v1.7.3.zip`（51.6 MB） |
-| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.7.3.exe`（37.3 MB） |
+| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（128.7 MB）+ `dist\MirrorDeck-PC-v1.7.4.zip`（51.6 MB） |
+| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.7.4.exe`（37.3 MB） |
 | `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传安装包、免安装包与 APK；加 `-DryRun` 只看计划不动远程 |
 
 发版前把版本号改在两处：`app/paths.py` 的 `VERSION` 与 `android/app/build.gradle.kts` 的 `versionName`，

@@ -52,6 +52,12 @@ def build_args(
         # playback    → Android 13+ 才有，采集点在系统音量之前，手机静音也不影响电脑
         # 两种都是 scrcpy 默认把手机静音、退出时自己还原
         args += [f"--audio-source={audio_source}"]
+        # 默认音频目标缓冲 50ms，加上 Opus 编解码一帧 20ms，短视频上下滑时
+        # 上一段声音会明显拖在画面后面。压到 20ms；不录像时直接走 raw PCM，
+        # 省掉编码器和解码器的帧缓冲（约 1.5 Mbps，相对视频码率可以忽略）。
+        args += ["--audio-buffer=20"]
+        if not record_path:
+            args += ["--audio-codec=raw"]
     if not perms.get("control", True):
         args += ["--no-control"]
     if not perms.get("clipboard", True):

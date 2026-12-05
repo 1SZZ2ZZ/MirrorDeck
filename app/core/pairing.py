@@ -549,7 +549,9 @@ class PairServer(QObject):
                 self._bytes += length
             elif ftype == T_AUDIO:
                 with self._lock:
-                    if len(self._pending_audio) < 12:
+                    # 音频只留最近约 120ms：视频解码一卡时，宁可丢老帧，
+                    # 也不要把十几帧旧声音排在后面继续播。
+                    if len(self._pending_audio) < 6:
                         self._pending_audio.append(payload)
             elif ftype == T_FILE:
                 self._on_file_frame(payload)

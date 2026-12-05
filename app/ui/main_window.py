@@ -295,6 +295,9 @@ class MainWindow(QMainWindow):
         self._frames_this_session = 0
         self._media_ready = False
         self._media_hinted = False
+        # 伴侣通道用来判断「是不是换了一条视频」，换视频时清掉音频积压。
+        self._media_sig: tuple | None = None
+        self._media_pos = 0
         # ADB 通道没有长连接，只能定时去查手机上的播放会话
         self.playback: AdbPlayback | None = None
         self._media_busy = False
@@ -809,6 +812,8 @@ class MainWindow(QMainWindow):
         self._stop_notif_watch()
         self._media_timer.stop()
         self.playback = None
+        self._media_sig = None
+        self._media_pos = 0
         if self._cinema_mode:
             self.exit_cinema()
         self._screen_timer.stop()
@@ -1092,6 +1097,8 @@ class MainWindow(QMainWindow):
         self._notif_seen = {}
         self._media_timer.stop()
         self.playback = None
+        self._media_sig = None
+        self._media_pos = 0
         self.log(f"手机端 App 版本：{getattr(info, 'app_ver', '') or '未知（1.5.0 之前的包）'}")
         self.serial = f"companion:{info.address}"
         self.device = Device(serial=self.serial, model=info.model or info.name)
@@ -2074,17 +2081,36 @@ class MainWindow(QMainWindow):
         dur = int(msg.get("dur") or 0)
         ok = bool(msg.get("ok", True))
         available = ok
+        title = str(msg.get("title") or "")
+        artist = str(msg.get("artist") or "")
+        app = str(msg.get("app") or "")
         self.cast_page.update_media(
             playing,
             pos,
             dur,
             available,
-            str(msg.get("title") or ""),
-            str(msg.get("artist") or ""),
-            str(msg.get("app") or ""),
+            title,
+            artist,
+            app,
             int(msg.get("volume", -1)),
             bool(msg.get("muted")),
         )
+        if available:
+            # 短视频上下滑时画面立刻切走，但音频还排在 ffplay 的队列里。
+            # 标题/时长变了，或进度突然回到开头，就认为换了一条视频，
+            # 把旧声音整段丢掉，只留新视频的音频。
+            sig = (app, title, artist, dur)
+            prev_sig = self._media_sig
+            prev_pos = self._media_pos
+            changed = prev_sig is not None and sig != prev_sig
+            rewound = prev_pos > 2500 and pos + 1200 < prev_pos
+            if changed or rewound:
+                self.audio.flush()
+            self._media_sig = sig
+            self._media_pos = pos
+        else:
+            self._media_sig = None
+            self._media_pos = 0
         if available and not self._media_ready:
             self._media_ready = True
             self.log(f"已接管手机视频控制（{dur // 1000}s）：空格暂停，←→ 快退快进")
