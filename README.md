@@ -13,13 +13,13 @@
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
-| Windows 10/11 | [`MirrorDeck-Setup-v1.7.4.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.4/MirrorDeck-Setup-v1.7.4.exe) | 安装包，37.3 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
-| Windows 10/11（免安装） | [`MirrorDeck-PC-v1.7.4.zip`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.4/MirrorDeck-PC-v1.7.4.zip) | 解压后双击 `MirrorDeck.exe` 即可用，51.6 MB，无需安装 |
-| Android 8.0+ | [`MirrorDeck-v1.7.4.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.4/MirrorDeck-v1.7.4.apk) | 手机端安装包，6.8 MB |
+| Windows 10/11 | [`MirrorDeck-Setup-v1.7.8.exe`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.8/MirrorDeck-Setup-v1.7.8.exe) | 安装包，39.2 MB，安装到 `C:\Program Files\MirrorDeck`，含开始菜单与卸载项 |
+| Windows 10/11（免安装） | [`MirrorDeck-PC-v1.7.8.zip`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.8/MirrorDeck-PC-v1.7.8.zip) | 解压后双击 `MirrorDeck.exe` 即可用，54.1 MB，无需安装 |
+| Android 8.0+ | [`MirrorDeck-v1.7.8.apk`](https://github.com/1SZZ2ZZ/MirrorDeck/releases/download/v1.7.8/MirrorDeck-v1.7.8.apk) | 手机端安装包，8.8 MB |
 
 免安装版也可以自己运行 `build_pc.bat` 生成 `dist\pc\MirrorDeck\`，整个目录拷走后双击 `MirrorDeck.exe`。
 
-> 两端版本号需一致（本次发行 **1.7.4**，Android `versionCode 37`）。Android 端包名 `com.yingchuang.cast`。
+> 两端版本号需一致（本次发行 **1.7.8**，Android `versionCode 41`）。Android 端包名 `com.yingchuang.cast`。
 
 ![首页](docs/screenshots/10-home-window-v174.png)
 
@@ -32,6 +32,19 @@
 ---
 
 ## 更新日志
+
+### v1.7.8 — 移动端全新暗色 UI，相机 4K 与翻转动画
+
+- **移动端 UI 全面改版**：深色冷青蓝设计系统，低饱和冷青蓝 `#5FC7D6` 只用于重点操作和状态高亮；半透明中性灰分层、柔和细阴影、统一圆角和间距，去掉琥珀橙和多余装饰。
+- **首页重做**：连接卡收拢「扫描二维码」主操作；「相机 / 重新连接」快捷操作；附近电脑保留快速连接和「全部」入口。
+- **新增设备页**：已配对电脑与同一 Wi-Fi 下发现的电脑分开列出，可直接连接；设备列表不再挤在首页。
+- **文件页与画廊**：分段改为「最近 / 本机 / 接收」；点图片进入全屏预览，长按多选，预览里可直接发送到电脑。
+- **相机增强**：最高 4K 拍照（按设备支持回退）、1080p 起的高画质取景、点按对焦；前后镜头切换加入 Y 轴翻转动画。
+- **投屏参数独立页**：分辨率、帧率、码率、编码器从设置里拆出，参数页做分组留白。
+- **偏好设置与关于页**：设置改为偏好项，新增「权限与帮助」「关于与帮助」入口和独立关于页。
+- **修复反向控制状态**：改为读取系统实际启用的无障碍服务，开启后首页正确显示「已开启」。
+- **PC 端稳定性**：配对 token 轮换期间保留短时重连窗口；音频抖动缓冲和音视频投递顺序优化；整理「手机作为摄像头」开发中入口。
+- 版本 1.7.8（PC 与 Android 对齐；Android `versionCode 41`）。
 
 ### v1.7.4 — 修刷短视频时上一段声音残留
 
@@ -746,8 +759,8 @@ build-apk.bat
 
 | 命令 | 作用 |
 | --- | --- |
-| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（128.7 MB）+ `dist\MirrorDeck-PC-v1.7.4.zip`（51.6 MB） |
-| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.7.4.exe`（37.3 MB） |
+| `build_pc.bat` | onedir 打包 + 瘦身 → `dist\pc\MirrorDeck\`（128.7 MB）+ `dist\MirrorDeck-PC-v1.7.8.zip`（54.1 MB） |
+| `build_installer.bat` | 调 Inno Setup 生成安装包 → `dist\MirrorDeck-Setup-v1.7.8.exe`（39.2 MB） |
 | `publish_release.bat` | 读版本号 → 提交推送 → 打 tag → 建 Release 并上传安装包、免安装包与 APK；加 `-DryRun` 只看计划不动远程 |
 
 发版前把版本号改在两处：`app/paths.py` 的 `VERSION` 与 `android/app/build.gradle.kts` 的 `versionName`，
