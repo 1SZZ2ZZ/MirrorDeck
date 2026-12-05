@@ -16,14 +16,27 @@ import android.widget.TextView
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
-/** 我的：已配对设备、新手引导、反馈、版本。 */
+/** 权限与帮助：已配对设备、权限状态、常见问题、反馈。 */
 class MinePage(act: MainActivity) : TabPage(act) {
 
     private lateinit var deviceList: LinearLayout
     private lateinit var healthHost: LinearLayout
 
     override val view: View = act.scrollPage { col ->
-        col.addView(Ui.text(act, "我的", 22f, Ui.TEXT, true))
+        val head = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val back = IconView(act, "chevron", 20, Ui.TEXT2).apply {
+            rotation = 180f
+            isClickable = true
+            setOnClickListener { act.openPage("settings") }
+        }
+        head.addView(back, LinearLayout.LayoutParams(Ui.dp(act, 28), Ui.dp(act, 28)))
+        head.addView(Ui.text(act, "权限与帮助", 22f, Ui.TEXT, true), LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        ).apply { leftMargin = Ui.dp(act, 8) })
+        col.addView(head)
         col.addView(Ui.caption(act, versionLine(), 12f, Ui.TEXT3).apply {
             setPadding(0, Ui.dp(act, 5), 0, Ui.dp(act, 18))
         })

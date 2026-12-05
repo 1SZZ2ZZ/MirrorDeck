@@ -18,89 +18,65 @@ class SettingsPage(act: MainActivity) : TabPage(act) {
     private val prefs = PhonePrefs.of(act)
 
     override val view: View = act.scrollPage { col ->
-        col.addView(Ui.text(act, "设置", 22f, Ui.TEXT, true))
-        col.addView(Ui.caption(act, "改完立刻生效；投屏中改画质会重连一次编码器", 12f, Ui.TEXT3).apply {
+        col.addView(Ui.text(act, "偏好设置", 22f, Ui.TEXT, true))
+        col.addView(Ui.caption(act, "按你的使用习惯调整", 12f, Ui.TEXT3).apply {
             setPadding(0, Ui.dp(act, 5), 0, Ui.dp(act, 18))
         })
 
-        // ---------------------------------------------------------- 画质
-        col.addView(groupTitle("投屏画质"))
-        val q = Ui.card(act, 16, 8)
-
-        q.addView(Ui.row(act, "分辨率", "按手机屏幕长边换算，原生最清晰", Ui.Segmented(
-            act, listOf("原生", "1080p", "720p"),
-            when (prefs.resolution) {
-                "1080p" -> 1
-                "720p" -> 2
-                else -> 0
-            },
-        ) { i ->
-            prefs.resolution = when (i) {
-                1 -> "1080p"
-                2 -> "720p"
-                else -> "native"
-            }
-            applyQuality()
-        }, padV = 10))
-
-        q.addView(Ui.divider(act))
-
-        q.addView(Ui.row(act, "帧率", "追剧 30 帧够用，游戏/滑动选 60（本机编码器封顶 60）", Ui.Segmented(
-            act, listOf("30", "60"), if (prefs.fps >= 60) 1 else 0,
-        ) { i ->
-            prefs.fps = if (i == 1) 60 else 30
-            applyQuality()
-        }, padV = 10))
-
-        q.addView(Ui.divider(act))
-
-        val bitrateValue = Ui.text(act, "${prefs.bitrateMbps} Mbps", 13f, Ui.ACCENT, true)
-        val bitrateRow = LinearLayout(act).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, Ui.dp(act, 12), 0, Ui.dp(act, 6))
+        // ---------------------------------------------------------- 投屏参数入口
+        val qualitySummary = when (prefs.resolution) {
+            "4k" -> "4K"
+            "1080p" -> "1080p"
+            "720p" -> "720p"
+            else -> "原生"
+        } + " · ${prefs.fps}fps · ${prefs.bitrateMbps} Mbps"
+        val paramRow = Ui.row(
+            act, "投屏参数", qualitySummary, IconView(act, "chevron", 16, Ui.TEXT3),
+        ).apply {
+            isClickable = true
+            setOnClickListener { act.openPage("params") }
         }
-        val btHead = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        btHead.addView(Ui.text(act, "码率", 14.5f, Ui.TEXT), LinearLayout.LayoutParams(
-            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+        col.addView(Ui.card(act, 16, 6).apply { addView(paramRow) })
+
+        // ---------------------------------------------------------- 相机（拍照）
+        col.addView(groupTitle("相机"))
+        val cam = Ui.card(act, 16, 8)
+
+        cam.addView(Ui.row(
+            act, "拍照分辨率", "4K 适合拍文档/风景；1080p 更省空间",
+            Ui.Segmented(
+                act, listOf("4K", "1080p"), if (prefs.cameraPhoto4k) 0 else 1,
+            ) { i ->
+                prefs.cameraPhoto4k = i == 0
+                applyCameraQuality()
+            }, padV = 10,
         ))
-        btHead.addView(bitrateValue)
-        bitrateRow.addView(btHead)
-        bitrateRow.addView(Ui.caption(act, "越高越清晰，也越吃 Wi-Fi；8～20 是稳的区间", 11f, Ui.TEXT3).apply {
-            setPadding(0, Ui.dp(act, 3), 0, Ui.dp(act, 8))
-        })
-        val bar = seek(prefs.bitrateMbps.coerceIn(2, 50), 2, 50) { v ->
-            prefs.bitrateMbps = v
-            bitrateValue.text = "$v Mbps"
-        }
-        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) bitrateValue.text = "${progress + 2} Mbps"
-            }
 
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {
-                prefs.bitrateMbps = (sb?.progress ?: 0) + 2
-                applyQuality()
-            }
-        })
-        bitrateRow.addView(bar, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        cam.addView(Ui.divider(act))
+
+        cam.addView(Ui.row(
+            act, "拍照画质", "高画质保留更多细节；标准文件更小",
+            Ui.Segmented(
+                act, listOf("高画质", "标准"), if (prefs.cameraPhotoQuality >= 100) 0 else 1,
+            ) { i ->
+                prefs.cameraPhotoQuality = if (i == 0) 100 else 95
+                applyCameraQuality()
+            }, padV = 10,
         ))
-        q.addView(bitrateRow)
 
-        q.addView(Ui.divider(act))
+        cam.addView(Ui.divider(act))
 
-        q.addView(Ui.row(act, "编码器", "H.265 同画质省一半带宽，老机器用 H.264", Ui.Segmented(
-            act, listOf("H.264", "H.265"), if (prefs.codec == "h265") 1 else 0,
-        ) { i ->
-            prefs.codec = if (i == 1) "h265" else "h264"
-            applyQuality()
-        }, padV = 10))
+        cam.addView(Ui.row(
+            act, "取景清晰度", "1080p 更稳；4K 更清晰，部分机型会发热",
+            Ui.Segmented(
+                act, listOf("1080p", "4K"), if (prefs.cameraPreview4k) 1 else 0,
+            ) { i ->
+                prefs.cameraPreview4k = i == 1
+                applyCameraQuality()
+            }, padV = 10,
+        ))
 
-        col.addView(q)
+        col.addView(cam)
 
         // ---------------------------------------------------------- 声音
         col.addView(groupTitle("声音"))
@@ -198,6 +174,17 @@ class SettingsPage(act: MainActivity) : TabPage(act) {
         ))
         col.addView(disp)
 
+        col.addView(groupTitle("支持"))
+        val support = Ui.card(act, 16, 4)
+        support.addView(linkRow("help", "权限与帮助", "无障碍、通知使用权、常见问题") {
+            act.openPage("help")
+        })
+        support.addView(Ui.divider(act))
+        support.addView(linkRow("info", "关于与帮助", "版本、使用帮助、隐私政策") {
+            act.openPage("about")
+        })
+        col.addView(support)
+
         col.addView(Ui.caption(
             act,
             "电脑端的画笔标注、录屏、水印、进度拖动都在电脑上操作，手机端不重复提供。",
@@ -205,13 +192,33 @@ class SettingsPage(act: MainActivity) : TabPage(act) {
         ).apply { setPadding(0, Ui.dp(act, 18), 0, 0) })
     }
 
-    private fun applyQuality() {
-        CastService.instance?.applyLocalPrefs()
-        if (CastState.active) act.toast("画质已应用，画面会闪一下") else act.toast("已保存，下次投屏生效")
+    private fun applyCameraQuality() {
+        act.toast("相机参数已保存，重新进入相机页生效")
     }
 
     private fun groupTitle(s: String): TextView = Ui.text(act, s, 12.5f, Ui.TEXT3, true).apply {
         setPadding(0, Ui.dp(act, 20), 0, Ui.dp(act, 8))
+    }
+
+    private fun linkRow(icon: String, title: String, sub: String, onClick: () -> Unit): LinearLayout {
+        val row = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, Ui.dp(act, 12), 0, Ui.dp(act, 12))
+            isClickable = true
+            setOnClickListener { onClick() }
+        }
+        row.addView(IconView(act, icon, 18, Ui.TEXT2), LinearLayout.LayoutParams(
+            Ui.dp(act, 18), Ui.dp(act, 18)
+        ).apply { rightMargin = Ui.dp(act, 12) })
+        val c = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(Ui.text(act, title, 14f, Ui.TEXT))
+        c.addView(Ui.caption(act, sub, 11f, Ui.TEXT3).apply {
+            setPadding(0, Ui.dp(act, 3), 0, 0)
+        })
+        row.addView(c, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(IconView(act, "chevron", 14, Ui.TEXT3))
+        return row
     }
 
     private fun switch(checked: Boolean, onChange: (Boolean) -> Unit): SwitchCompat =
@@ -223,7 +230,7 @@ class SettingsPage(act: MainActivity) : TabPage(act) {
             )
             trackTintList = ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(0x66E4A254, 0x33FFFFFF),
+                intArrayOf(0x665FC7D6, 0x33FFFFFF),
             )
             setOnCheckedChangeListener { _, on -> onChange(on) }
         }

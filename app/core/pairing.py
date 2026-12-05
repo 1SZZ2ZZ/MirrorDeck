@@ -117,6 +117,9 @@ class PairServer(QObject):
         self.port = 8788
         self.token = secrets.token_hex(6)
         self.code = f"{secrets.randbelow(900000) + 100000}"
+        # 手机点“断开连接”后要能直接重连：二维码 token 每两分钟会轮换，
+        # 旧 token 在短时间内仍然放行，避免用户刚断开就被告知口令失效。
+        self._recent_tokens: dict[str, float] = {}
         self.info = ClientInfo()
         self._sock: socket.socket | None = None
         self._conn: socket.socket | None = None
@@ -170,7 +173,8 @@ class PairServer(QObject):
 
     # ------------------------------------------------------------- helpers
     def qr_payload(self) -> str:
-        return f"mira://pair?h={lan_ip()}&p={self.port}&t={self.token}&n={self.display_name}"
+        # 带上稳定的配对码：手机以后即使 token 轮换了，也能靠这个码免扫码重连。
+        return f"mira://pair?h={lan_ip()}&p={self.port}&t={self.token}&c={self.code}&n={self.display_name}"
 
     def is_connected(self) -> bool:
         return self._conn is not None
@@ -178,6 +182,9 @@ class PairServer(QObject):
     def rotate_token(self, new_code: bool = False) -> str:
         """换一套凭据。默认只换二维码 token，配对码保持不动——
         用户可能正对着屏幕数字一个个敲，两分钟一换会把人逼疯。"""
+        # 正在投屏时轮换二维码，没有意义，还会让手机断开后的重连失效。
+        if self._conn is not None and not new_code:
+            return self.token
         self.token = secrets.token_hex(6)
         if new_code:
             self.code = f"{secrets.randbelow(900000) + 100000}"
@@ -475,6 +482,13 @@ class PairServer(QObject):
         token = str(msg.get("token", "")).strip()
         code = str(msg.get("code", "")).strip()
         token_ok = bool(token) and (token == self.token or self._quick_ok(token))
+        if not token_ok and token:
+            # token 轮换后的宽限期：手机断开会话时手里还是上一个 token。
+            seen = self._recent_tokens.get(token, 0.0)
+            if seen and time.monotonic() - seen < 30 * 60:
+                token_ok = True
+            elif seen:
+                self._recent_tokens.pop(token, None)
         code_ok = bool(code) and code == self.code
         if not (token_ok or code_ok):
             why = "code" if code else "token"
@@ -487,6 +501,12 @@ class PairServer(QObject):
             return False
         if code_ok and not token_ok:
             self.log.emit(f"手机用配对码接入 · {addr[0]}")
+        if token:
+            self._recent_tokens[token] = time.monotonic()
+            # 只留最近几条，别让长时间运行攒一堆旧口令。
+            if len(self._recent_tokens) > 8:
+                for old in sorted(self._recent_tokens, key=self._recent_tokens.get)[:-8]:
+                    self._recent_tokens.pop(old, None)
         info = ClientInfo(
             name=str(msg.get("name", "手机"))[:40],
             model=str(msg.get("model", ""))[:60],
@@ -549,10 +569,12 @@ class PairServer(QObject):
                 self._bytes += length
             elif ftype == T_AUDIO:
                 with self._lock:
-                    # 音频只留最近约 120ms：视频解码一卡时，宁可丢老帧，
-                    # 也不要把十几帧旧声音排在后面继续播。
-                    if len(self._pending_audio) < 6:
-                        self._pending_audio.append(payload)
+                    # 网络线程只负责收，UI 线程每 8ms 取一次。这里留 64 包
+                    # （PCM 10ms 一包，约 640ms）兜住界面偶尔的卡顿；真正
+                    # 的延迟由 AudioPlayer 的抖动缓冲裁，不在这里丢包。
+                    if len(self._pending_audio) >= 64:
+                        self._pending_audio.pop(0)
+                    self._pending_audio.append(payload)
             elif ftype == T_FILE:
                 self._on_file_frame(payload)
             elif ftype == T_IMAGE:
@@ -863,12 +885,14 @@ class PairServer(QObject):
             videos = list(self._video_q)
             self._video_q.clear()
             audio, self._pending_audio = self._pending_audio, []
+        # 先把音频交给播放器，再喂视频：视频帧多的时候，别让解码排队
+        # 把这一小段 PCM 压在后面，声音就会一顿一顿的。
+        for chunk in audio:
+            self.audio_frame.emit(chunk)
         if first:
             self.video_frame.emit(first)
         for video in videos:
             self.video_frame.emit(video)
-        for chunk in audio:
-            self.audio_frame.emit(chunk)
         now = time.time()
         if now - self._last_stat >= 1.0:
             kbps = int(self._bytes * 8 / 1000 / max(0.001, now - self._last_stat))

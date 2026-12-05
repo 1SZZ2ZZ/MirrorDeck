@@ -12,6 +12,8 @@ data class PairedDevice(
     val port: Int,
     val code: String,
     val lastUsed: Long,
+    /** 上次握手用过的二维码 token；token 轮换后仍有宽限期，重连先用它。 */
+    val token: String = "",
 )
 
 /**
@@ -101,6 +103,22 @@ class PhonePrefs private constructor(private val sp: SharedPreferences) {
         else -> 0
     }
 
+    // ------------------------------------------------------------ 相机（拍照/取景）
+    /** 相机页拍照是否优先 4K。 */
+    var cameraPhoto4k: Boolean
+        get() = sp.getBoolean("camera_photo_4k", true)
+        set(v) = sp.edit().putBoolean("camera_photo_4k", v).apply()
+
+    /** 相机页 JPEG 质量：100 高画质 / 95 标准。 */
+    var cameraPhotoQuality: Int
+        get() = sp.getInt("camera_photo_quality", 100)
+        set(v) = sp.edit().putInt("camera_photo_quality", v.coerceIn(90, 100)).apply()
+
+    /** 相机页取景是否用 4K；关掉用 1080p，更省电、更稳。 */
+    var cameraPreview4k: Boolean
+        get() = sp.getBoolean("camera_preview_4k", false)
+        set(v) = sp.edit().putBoolean("camera_preview_4k", v).apply()
+
     // ---------------------------------------------------------------- 设备
     fun devices(): MutableList<PairedDevice> {
         val raw = sp.getString("devices", "[]") ?: "[]"
@@ -118,6 +136,7 @@ class PhonePrefs private constructor(private val sp: SharedPreferences) {
                         o.optInt("port", 8788),
                         o.optString("code", ""),
                         o.optLong("last", 0L),
+                        o.optString("token", ""),
                     )
                 )
             }
@@ -135,6 +154,7 @@ class PhonePrefs private constructor(private val sp: SharedPreferences) {
                     put("host", d.host)
                     put("port", d.port)
                     put("code", d.code)
+                    put("token", d.token)
                     put("last", d.lastUsed)
                 }
             )
@@ -143,10 +163,10 @@ class PhonePrefs private constructor(private val sp: SharedPreferences) {
     }
 
     /** 同一台电脑（按 IP 认）只留一条，连一次就把名字和配对码更新成最新的。 */
-    fun remember(host: String, port: Int, name: String, code: String) {
+    fun remember(host: String, port: Int, name: String, code: String, token: String = "") {
         val list = devices().filterNot { it.host == host }
         val merged = ArrayList<PairedDevice>()
-        merged.add(PairedDevice(name, host, port, code, System.currentTimeMillis()))
+        merged.add(PairedDevice(name, host, port, code, System.currentTimeMillis(), token))
         merged.addAll(list.take(19))
         save(merged)
     }

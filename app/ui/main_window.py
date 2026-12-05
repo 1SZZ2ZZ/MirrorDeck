@@ -50,6 +50,7 @@ from ..core.pairing import PairServer
 from ..core.pc_audio import PcAudioStreamer
 from ..core.playback import AdbPlayback
 from ..core.recorder import FrameRecorder, draw_watermark, record_path, save_snapshot
+from ..core.scroll_watch import ScrollWatcher
 from ..core.scrcpy_session import ScrcpySession, WindowEmbedder
 from ..paths import default_transfer_dir
 from ..paths import VERSION, config_path, project_root
@@ -272,6 +273,7 @@ class MainWindow(QMainWindow):
         self._clip_timer.setInterval(120)
         self._clip_timer.timeout.connect(self._push_pc_clipboard)
         self.audio = AudioPlayer(self)
+        self._scroll_watch = ScrollWatcher()
         self.pc_audio = PcAudioStreamer(self)
         self.pc_audio.failed.connect(self._on_pc_audio_failed)
         self.pc_audio.send_failed.connect(self._on_pc_audio_send_failed)
@@ -563,6 +565,7 @@ class MainWindow(QMainWindow):
         self.server.stats.connect(self._on_companion_stats)
         self.decoder.frame.connect(self.picture.canvas.set_frame)
         self.decoder.frame.connect(self._feed_float)
+        self.decoder.frame.connect(self._watch_scroll)
         self.decoder.frame.connect(lambda *_: self._on_frame())
         self.decoder.failed.connect(lambda m: self.toast(m, "err"))
         self.decoder.failed.connect(lambda m: logbook.write("decode", m))
@@ -797,16 +800,24 @@ class MainWindow(QMainWindow):
             self.embedder.detach()
             self.scrcpy.stop()
         elif self.engine == "companion":
+            # 先让手机收到 bye，让手机把这次当成“用户主动断开”销毁会话；
+            # 立刻 close 会和 bye 抢跑，手机反而会当作网络断线保留会话。
             self.server.send_json({"t": "bye"})
             self.decoder.stop()
             self.audio.stop()
-            try:
-                self.server._close_conn()
-            except Exception:
-                pass
+            QTimer.singleShot(1200, self._close_if_still_disconnected)
         self._reset_connection()
         if not silent:
             self.toast("已断开连接")
+
+    def _close_if_still_disconnected(self) -> None:
+        """主动断开后给手机 1.2 秒收 bye；手机没关连接再由电脑兜底关闭。"""
+        if self.engine or not self.server.is_connected():
+            return
+        try:
+            self.server._close_conn()
+        except Exception:
+            pass
 
     def _reset_connection(self) -> None:
         self._stop_notif_watch()
@@ -814,6 +825,7 @@ class MainWindow(QMainWindow):
         self.playback = None
         self._media_sig = None
         self._media_pos = 0
+        self._scroll_watch.reset()
         if self._cinema_mode:
             self.exit_cinema()
         self._screen_timer.stop()
@@ -1078,6 +1090,8 @@ class MainWindow(QMainWindow):
     # ========================================================== 伴侣通道
     def _on_companion(self, info) -> None:
         self._reset_phone_audio()
+        # 新会话先回 AAC 默认；手机随后会用 audio_cfg 声明 PCM。
+        self.audio.reset_format()
         self._connected_at = time.time()
         self._frames_this_session = 0
         self._stall_since = 0.0
@@ -1099,6 +1113,7 @@ class MainWindow(QMainWindow):
         self.playback = None
         self._media_sig = None
         self._media_pos = 0
+        self._scroll_watch.reset()
         self.log(f"手机端 App 版本：{getattr(info, 'app_ver', '') or '未知（1.5.0 之前的包）'}")
         self.serial = f"companion:{info.address}"
         self.device = Device(serial=self.serial, model=info.model or info.name)
@@ -1315,6 +1330,44 @@ class MainWindow(QMainWindow):
         self._pending_camera_scan = False
         self.toast("手机没有重新连上，点「连接设备」扫码后再试相机", "err")
 
+    def open_phone_camera_page(self) -> None:
+        """电脑端「接续相机」：让已经打开的手机 App 直接切到相机页。
+
+        这条路不再让手机后台推流，镜头和拍照都由手机 App 自己接管；
+        手机 App 没打开时手机端会明确回一条提示，不会假装成功。
+        """
+        if not self.server.is_connected():
+            self.toast("手机端 App 没连上，先在「连接手机」里扫码连一次", "err")
+            return
+        # 如果电脑这边正在看手机相机，先收掉推流，等手机释放摄像头再切页面
+        if self._camera_on or self._camera_busy:
+            self.stop_phone_camera()
+            self._camera_busy = False
+            QTimer.singleShot(1600, self._request_phone_camera_page)
+            return
+        self._request_phone_camera_page()
+
+    def _request_phone_camera_page(self) -> None:
+        def run():
+            return self.server.request("phone", 8.0, act="camera-page")
+
+        def ok(msg) -> None:
+            if msg.get("ok"):
+                self.toast("已在手机打开相机", "ok")
+                self.log("已让手机切到相机页")
+                return
+            self.toast(
+                str(msg.get("msg") or "手机 App 没打开，先在手机上打开 MirrorDeck"),
+                "err",
+            )
+            self.log(f"打开手机相机页失败：{msg.get('msg') or msg}")
+
+        def err(message: str) -> None:
+            self.toast(f"手机没响应：{message}", "err")
+            self.log(f"打开手机相机页失败：{message}")
+
+        self.bridge.call(run, ok, err)
+
     def start_phone_camera(self, facing: str = "back", scan: bool = False) -> None:
         """让手机在后台上开摄像头，画面走同一条连接送到这台电脑。
 
@@ -1339,7 +1392,7 @@ class MainWindow(QMainWindow):
         self._camera_busy = True
         self.camera_window.set_scan_mode(scan)
         self.camera_window.set_status(
-            "正在启动手机相机…", "手机会在后台打开摄像头，不会跳到前台"
+            "正在启动手机相机…", "手机若停在相机页会自动退出，改由后台采集"
         )
         self.camera_window.show()
         self.camera_window.raise_()
@@ -1454,7 +1507,7 @@ class MainWindow(QMainWindow):
             self.cam_decoder.stop()
             self.camera_window.set_status(
                 str(msg.get("msg") or "手机相机启动失败"),
-                "授权后回电脑再点一次「接续相机」",
+                "授权后回电脑再点一次「手机作为摄像头」",
                 error=True,
             )
             self.log(f"手机相机出错：{msg.get('msg')}")
@@ -1546,6 +1599,10 @@ class MainWindow(QMainWindow):
 
     def _on_companion_message(self, msg: dict) -> None:
         kind = msg.get("t")
+        if kind == "reconnect":
+            # 手机网络恢复后发来的重连信令：会话还在，不重新申请录屏。
+            self.log("手机端已恢复连接，复用当前镜像会话")
+            return
         if kind == "notif":
             self.cast_page.on_notification(msg)
             self._toast_notification(msg)
@@ -1589,6 +1646,16 @@ class MainWindow(QMainWindow):
                 # 延后到事件循环稳定后再写，避免 RPC_E_CANTCALLOUT_ININPUTSYNCCALL 闪退。
                 QTimer.singleShot(150, lambda t=text: self._apply_phone_clip(t))
                 self.log("剪贴板已从手机同步")
+        elif kind == "audio_cfg":
+            # 新版手机发来 PCM 声明：电脑端切到参考项目那套 10ms 包 + 抖动缓冲。
+            # 旧版手机不发这条，仍按 AAC/ffplay 处理。
+            if self.engine != "companion":
+                return
+            codec = str(msg.get("codec") or "aac")
+            rate = int(msg.get("rate") or 48000)
+            channels = int(msg.get("ch") or 2)
+            self.audio.set_format(codec, rate, channels)
+            logbook.write("audio", f"手机音频格式：{codec} {rate}Hz {channels}ch")
         elif kind == "start":
             # 手机端重新起了编码器（改了清晰度、或服务被重建）
             width = int(msg.get("w") or msg.get("width") or 0)
@@ -1655,6 +1722,18 @@ class MainWindow(QMainWindow):
         self._pending_frames = []
         for data in frames:
             self.decoder.feed(data)
+
+    def _watch_scroll(self, image) -> None:
+        """没有 MediaSession 的短视频 App：靠整屏上滑动作判断换视频。"""
+        if self.engine != "companion" or not CFG.perm("audio") or not self.audio.running():
+            return
+        # PCM 路径的延迟已经被抖动缓冲压到 40–200ms，不再靠画面猜翻页；
+        # 这套检测只留给旧版 AAC 手机。
+        if self.audio.codec() == "pcm":
+            return
+        if self._scroll_watch.feed(image):
+            self.audio.sync(320)
+            logbook.write("audio", "检测到翻页滑动，已清空上一段音频")
 
     def _on_frame(self) -> None:
         self._frames_this_session += 1

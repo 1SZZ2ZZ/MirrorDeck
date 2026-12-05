@@ -1,9 +1,11 @@
 package com.yingchuang.cast
 
 import android.Manifest
+import android.app.Dialog
 import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -45,7 +47,7 @@ class FilesPage(act: MainActivity) : TabPage(act) {
     private lateinit var inboxHint: TextView
 
     private var tab = 0
-    private val segmented by lazy { Ui.Segmented(act, listOf("相册", "本机文件", "接收"), 0) { i ->
+    private val segmented by lazy { Ui.Segmented(act, listOf("最近", "本机", "接收"), 0) { i ->
         tab = i
         paintTab()
     } }
@@ -61,7 +63,7 @@ class FilesPage(act: MainActivity) : TabPage(act) {
         setPadding(Ui.dp(act, 18), Ui.dp(act, 26), Ui.dp(act, 18), 0)
 
         addView(Ui.text(act, "文件", 22f, Ui.TEXT, true))
-        addView(Ui.caption(act, "照片、视频和文件直接推给电脑，不走网盘", 12f, Ui.TEXT3).apply {
+        addView(Ui.caption(act, "照片、视频和文件直接推给电脑，局域网直传", 12f, Ui.TEXT3).apply {
             setPadding(0, Ui.dp(act, 5), 0, Ui.dp(act, 16))
         })
 
@@ -101,6 +103,9 @@ class FilesPage(act: MainActivity) : TabPage(act) {
         }
         head.addView(all)
         col.addView(head)
+        col.addView(Ui.caption(act, "点开预览 · 长按多选", 10.5f, Ui.TEXT3).apply {
+            setPadding(0, 0, 0, Ui.dp(act, 8))
+        })
 
         grid = GridView(act).apply {
             numColumns = 3
@@ -108,11 +113,13 @@ class FilesPage(act: MainActivity) : TabPage(act) {
             verticalSpacing = Ui.dp(act, 5)
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
             adapter = AlbumAdapter()
-            setOnItemClickListener { _, _, pos, _ ->
-                val item = photos.getOrNull(pos) ?: return@setOnItemClickListener
+            setOnItemClickListener { _, _, pos, _ -> openPreview(pos) }
+            setOnItemLongClickListener { _, _, pos, _ ->
+                val item = photos.getOrNull(pos) ?: return@setOnItemLongClickListener false
                 if (selected.contains(item.uri)) selected.remove(item.uri) else selected.add(item.uri)
                 (grid.adapter as AlbumAdapter).notifyDataSetChanged()
                 paintSendBar()
+                true
             }
         }
         col.addView(grid, LinearLayout.LayoutParams(
@@ -150,6 +157,94 @@ class FilesPage(act: MainActivity) : TabPage(act) {
         return col
     }
 
+    private fun openPreview(index: Int) {
+        val item = photos.getOrNull(index) ?: return
+        if (item.isVideo) {
+            act.toast("视频先发送到电脑播放；图片可以直接在这里预览")
+            return
+        }
+        val dlg = Dialog(act, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val root = FrameLayout(act).apply { setBackgroundColor(Color.BLACK) }
+        val image = ImageView(act).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = item.name
+            runCatching { setImageURI(item.uri) }
+            setOnClickListener { dlg.dismiss() }
+        }
+        root.addView(image, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        val top = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = Ui.ink(act, 0x8C000000.toInt(), 0f)
+            setPadding(Ui.dp(act, 18), Ui.dp(act, 28), Ui.dp(act, 18), Ui.dp(act, 10))
+        }
+        val back = IconView(act, "chevron", 20, Color.WHITE).apply {
+            rotation = 180f
+            isClickable = true
+            setOnClickListener { dlg.dismiss() }
+        }
+        top.addView(back, LinearLayout.LayoutParams(Ui.dp(act, 30), Ui.dp(act, 30)))
+        top.addView(LinearLayout(act).apply { orientation = LinearLayout.VERTICAL },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(Ui.text(act, "${index + 1} / ${photos.size}", 13f, Color.WHITE, true))
+        root.addView(top, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { gravity = Gravity.TOP })
+
+        val bottom = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.ink(act, 0xE6000000.toInt(), 0f)
+            setPadding(Ui.dp(act, 20), Ui.dp(act, 14), Ui.dp(act, 20), Ui.dp(act, 24))
+        }
+        bottom.addView(Ui.text(act, item.name, 13f, Color.WHITE))
+        bottom.addView(Ui.caption(act, "${human(item.size)} · ${if (item.isVideo) "视频" else "图片"}", 11f, Ui.TEXT3).apply {
+            setPadding(0, Ui.dp(act, 4), 0, Ui.dp(act, 12))
+        })
+        val actions = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val choose = Ui.text(
+            act, if (selected.contains(item.uri)) "已选择" else "选择", 13f, Ui.TEXT2,
+        ).apply {
+            gravity = Gravity.CENTER
+            background = Ui.ink(act, 0xCC1A232B.toInt(), 12f, 1, Ui.BORDER)
+            setPadding(0, Ui.dp(act, 11), 0, Ui.dp(act, 11))
+            isClickable = true
+        }
+        choose.setOnClickListener {
+            if (selected.contains(item.uri)) selected.remove(item.uri) else selected.add(item.uri)
+            choose.text = if (selected.contains(item.uri)) "已选择" else "选择"
+            (grid.adapter as AlbumAdapter).notifyDataSetChanged()
+            paintSendBar()
+        }
+        actions.addView(choose, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val send = Ui.text(act, "发送到电脑", 13f, Ui.ACCENT_INK, true).apply {
+            gravity = Gravity.CENTER
+            background = Ui.ink(act, Ui.ACCENT, 12f)
+            setPadding(0, Ui.dp(act, 11), 0, Ui.dp(act, 11))
+            isClickable = true
+            setOnClickListener {
+                sendUris(listOf(item.uri))
+                dlg.dismiss()
+            }
+        }
+        actions.addView(send, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = Ui.dp(act, 10)
+        })
+        bottom.addView(actions)
+        root.addView(bottom, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { gravity = Gravity.BOTTOM })
+
+        dlg.setContentView(root)
+        dlg.show()
+        dlg.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    }
+
     private fun toggleSelectAll() {
         if (selected.size == photos.size) {
             selected.clear()
@@ -172,7 +267,10 @@ class FilesPage(act: MainActivity) : TabPage(act) {
     }
 
     private fun sendMedia() {
-        val uris = selected.toList()
+        sendUris(selected.toList())
+    }
+
+    private fun sendUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val svc = CastService.instance
         if (svc == null || !CastState.active) {

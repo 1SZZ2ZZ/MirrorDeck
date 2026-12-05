@@ -21,17 +21,17 @@ import android.widget.TextView
  * 最后拼出一个"AI 模板"的样子。
  */
 object Ui {
-    const val BG = 0xFF0B0E13.toInt()
-    const val SURFACE = 0xFF141A22.toInt()
-    const val SURFACE_HI = 0xFF1A212B.toInt()
-    const val BORDER = 0xFF252E39.toInt()
-    const val TEXT = 0xFFE8ECF2.toInt()
-    const val TEXT2 = 0xFF9AA4B2.toInt()
-    const val TEXT3 = 0xFF6B7482.toInt()
-    const val ACCENT = 0xFFE4A254.toInt()
-    const val ACCENT_INK = 0xFF1C1305.toInt()
-    const val OK = 0xFF5FC08C.toInt()
-    const val WARN = 0xFFE0B454.toInt()
+    const val BG = 0xFF0A0F14.toInt()
+    const val SURFACE = 0xE6121A21.toInt()
+    const val SURFACE_HI = 0xE61A232B.toInt()
+    const val BORDER = 0x332C3D47.toInt()
+    const val TEXT = 0xFFE6EDF2.toInt()
+    const val TEXT2 = 0xFF93A4AE.toInt()
+    const val TEXT3 = 0xFF5F707A.toInt()
+    const val ACCENT = 0xFF5FC7D6.toInt()
+    const val ACCENT_INK = 0xFF06171B.toInt()
+    const val OK = 0xFF5FC7D6.toInt()
+    const val WARN = 0xFF8FA3B0.toInt()
     const val ERR = 0xFFE0705F.toInt()
 
     fun dp(ctx: Context, v: Float): Int = (v * ctx.resources.displayMetrics.density).toInt()
@@ -128,7 +128,7 @@ object Ui {
 
         init {
             orientation = HORIZONTAL
-            background = ink(ctx, 0xFF10151C.toInt(), 11f)
+            background = ink(ctx, 0xE60E151B.toInt(), 11f)
             setPadding(dp(ctx, 3), dp(ctx, 3), dp(ctx, 3), dp(ctx, 3))
             options.forEachIndexed { i, label ->
                 val tv = text(context, label, 12.5f, TEXT2).apply {
@@ -157,8 +157,8 @@ object Ui {
         private fun paint() {
             chips.forEachIndexed { i, tv ->
                 if (i == selected) {
-                    tv.setTextColor(TEXT)
-                    tv.background = ink(context, 0xFF232C38.toInt(), 9f)
+                    tv.setTextColor(ACCENT_INK)
+                    tv.background = ink(context, ACCENT, 9f)
                     tv.setTypeface(tv.typeface, Typeface.BOLD)
                 } else {
                     tv.setTextColor(TEXT3)
@@ -173,7 +173,7 @@ object Ui {
 /** 线性图标：统一 24 的网格、2dp 线宽、圆头，跟页面里的字重配得上。 */
 class IconView(
     ctx: Context,
-    private val kind: String,
+    private var kind: String,
     sizeDp: Int,
     color: Int = Ui.TEXT2,
     strokeDp: Float = 1.7f,
@@ -193,6 +193,11 @@ class IconView(
     /** USB 三叉戟图标，实心矢量。 */
     private val usbTridentDrawable: android.graphics.drawable.Drawable? by lazy {
         androidx.core.content.ContextCompat.getDrawable(ctx, R.drawable.ic_usb_trident)?.mutate()
+    }
+
+    /** 相机页的前后摄切换图标：相机轮廓 + 双向循环箭头，实心矢量。 */
+    private val flipCameraDrawable: android.graphics.drawable.Drawable? by lazy {
+        androidx.core.content.ContextCompat.getDrawable(ctx, R.drawable.ic_flip_camera_alt)?.mutate()
     }
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -218,6 +223,13 @@ class IconView(
 
     fun setColor(c: Int) {
         p.color = c
+        invalidate()
+    }
+
+    /** 快捷按钮要在“断开 / 重连”之间切换图标，不能只换文字。 */
+    fun setIcon(name: String) {
+        if (name == kind) return
+        kind = name
         invalidate()
     }
 
@@ -289,6 +301,23 @@ class IconView(
                 canvas.drawPath(path, p)
             }
             "stop" -> canvas.drawRoundRect(RectF(6.4f, 6.4f, 17.6f, 17.6f), 2.6f, 2.6f, p)
+            "disconnect" -> {
+                // 两节断开的链环：中间留缺口，比“方块停止”更像断开连接
+                canvas.save()
+                canvas.rotate(-40f, 12f, 12f)
+                canvas.drawRoundRect(RectF(2.8f, 9.4f, 11.0f, 14.6f), 2.6f, 2.6f, p)
+                canvas.drawRoundRect(RectF(13.0f, 9.4f, 21.2f, 14.6f), 2.6f, 2.6f, p)
+                canvas.restore()
+            }
+            "reconnect" -> {
+                // 上下两段圆弧 + 箭头，表示重新接上，不再用链条图标
+                val r = RectF(4.8f, 4.8f, 19.2f, 19.2f)
+                canvas.drawArc(r, 205f, 115f, false, p)
+                canvas.drawArc(r, 25f, 115f, false, p)
+                path.moveTo(15.2f, 5.0f); path.lineTo(18.1f, 6.8f); path.lineTo(16.4f, 9.7f)
+                path.moveTo(8.8f, 19.0f); path.lineTo(5.9f, 17.2f); path.lineTo(7.6f, 14.3f)
+                canvas.drawPath(path, p)
+            }
             "plus" -> {
                 canvas.drawLine(12f, 5.6f, 12f, 18.4f, p)
                 canvas.drawLine(5.6f, 12f, 18.4f, 12f, p)
@@ -340,6 +369,13 @@ class IconView(
                 canvas.drawArc(lens, 20f, 130f, false, p)
                 path.moveTo(9.6f, 18.6f); path.lineTo(8f, 18.2f); path.lineTo(8.7f, 16.6f)
                 canvas.drawPath(path, p)
+            }
+            "flip-camera-alt" -> {
+                flipCameraDrawable?.let { d ->
+                    d.setTint(p.color)
+                    d.setBounds(0, 0, 24, 24)
+                    d.draw(canvas)
+                }
             }
             "image" -> {
                 canvas.drawRoundRect(RectF(3.4f, 4.8f, 20.6f, 19.2f), 3f, 3f, p)

@@ -223,6 +223,10 @@ class BridgeService : Service() {
                     main.post { handleCamera(c, msg, rid) }
                     return
                 }
+                if (act == "camera-page") {
+                    main.post { handleCameraPage(c, rid) }
+                    return
+                }
                 main.post {
                     val reply = PhoneRouter.handle(this, msg)
                     reply.put("t", "phone").put("rid", rid)
@@ -234,6 +238,13 @@ class BridgeService : Service() {
     }
 
     // ---------------------------------------------------------------- 相机
+    /** 电脑端「接续相机」：把手机 App 切到相机页，不启动后台推流。 */
+    private fun handleCameraPage(c: NetClient, rid: Int) {
+        val reply = CameraLauncher.open(this)
+        reply.put("t", "phone").put("rid", rid)
+        runCatching { c.sendJson(reply) }
+    }
+
     private fun handleCamera(c: NetClient, msg: JSONObject, rid: Int) {
         val on = msg.optBoolean("on", true)
         val reply = JSONObject().put("t", "phone").put("rid", rid)
@@ -255,6 +266,13 @@ class BridgeService : Service() {
         cameraFacing = if (facing == "front") "front" else "back"
         startCameraForeground()
         acquireWakeLock()
+
+        // 手机 App 正停在相机页时，CameraX 占着镜头；先退出去让 Camera2 接管。
+        // 只在前台时切页，退到后台的 App 在 onPause 已经释放过 CameraX。
+        val act = MainActivity.current
+        val leavingCameraPage = act?.isCameraPageOpen() == true
+        if (leavingCameraPage) act?.closeCameraPageForPc()
+
         if (camera == null) {
             camera = CameraStream(this, c) { state ->
                 runCatching { c.sendJson(state) }
@@ -266,7 +284,12 @@ class BridgeService : Service() {
                 updateNotification(text)
             }
         }
-        camera?.start(cameraFacing)
+        val cam = camera
+        val face = cameraFacing
+        // 给 CameraX 一点 unbind 时间，否则两边抢同一个 CameraDevice 会黑屏
+        main.postDelayed({
+            if (camera === cam) cam?.start(face)
+        }, if (leavingCameraPage) 450L else 0L)
         reply.put("ok", true).put("facing", cameraFacing)
         runCatching { c.sendJson(reply) }
     }

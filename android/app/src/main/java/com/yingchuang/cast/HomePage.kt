@@ -1,5 +1,6 @@
 package com.yingchuang.cast
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
@@ -32,7 +34,7 @@ class HomePage(act: MainActivity) : TabPage(act) {
     private lateinit var refreshIcon: View
     private lateinit var usbTitle: TextView
     private lateinit var usbSub: TextView
-    private val quick = ArrayList<LinearLayout>(3)
+    private val quick = ArrayList<LinearLayout>(2)
     private lateinit var permControl: LinearLayout
     private lateinit var permMedia: LinearLayout
     private lateinit var permIme: LinearLayout
@@ -55,29 +57,15 @@ class HomePage(act: MainActivity) : TabPage(act) {
         }
         head.addView(Ui.text(act, "MirrorDeck", 27f, Ui.TEXT, true))
         head.addView(LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }, LinearLayout.LayoutParams(0, 1, 1f))
-        // 相机入口：深色圆钮，和整页的描边按钮同一套
-        val camBtn = android.widget.FrameLayout(act).apply {
-            background = Ui.ink(act, 0x99171C24.toInt(), 18f, 1, Ui.BORDER)
-            isClickable = true
-            isFocusable = true
-            contentDescription = "相机"
-            setOnClickListener { act.openPage("camera") }
-        }
-        camBtn.addView(IconView(act, "camera", 18, Ui.TEXT2), android.widget.FrameLayout.LayoutParams(
-            Ui.dp(act, 18), Ui.dp(act, 18)
-        ).apply { gravity = Gravity.CENTER })
-        head.addView(camBtn, LinearLayout.LayoutParams(
-            Ui.dp(act, 36), Ui.dp(act, 36)
-        ).apply { rightMargin = Ui.dp(act, 10) })
         statusChip = Ui.tag(act, "未连接", Ui.TEXT3)
         head.addView(statusChip)
         col.addView(head)
 
-        col.addView(Ui.caption(act, "手机画面投到电脑，局域网直连，不绕服务器", 12.5f, Ui.TEXT2).apply {
+        col.addView(Ui.caption(act, "电脑串流投屏工具 · 局域网直连", 12f, Ui.TEXT3).apply {
             setPadding(0, Ui.dp(act, 6), 0, Ui.dp(act, 20))
         })
 
-        // ---------------------------------------------------------- 状态卡
+        // ---------------------------------------------------------- 连接卡
         val card = Ui.card(act, 18, 17)
         val row = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -89,15 +77,13 @@ class HomePage(act: MainActivity) : TabPage(act) {
         row.addView(dot, LinearLayout.LayoutParams(Ui.dp(act, 8), Ui.dp(act, 8)).apply {
             rightMargin = Ui.dp(act, 9)
         })
-        stateTitle = Ui.text(act, "还没连接电脑", 16.5f, Ui.TEXT, true)
+        stateTitle = Ui.text(act, "连接到电脑", 16.5f, Ui.TEXT, true)
         row.addView(stateTitle)
         card.addView(row)
 
-        stateSub = Ui.caption(
-            act,
-            "在电脑上打开「MirrorDeck」→「配对」；手机扫码，或从下面「附近的电脑」里点这台电脑",
-            12.5f, Ui.TEXT3,
-        ).apply { setPadding(0, Ui.dp(act, 8), 0, 0) }
+        stateSub = Ui.caption(act, "同一 Wi-Fi 下自动发现", 12.5f, Ui.TEXT3).apply {
+            setPadding(0, Ui.dp(act, 8), 0, 0)
+        }
         card.addView(stateSub)
 
         metricsRow = LinearLayout(act).apply {
@@ -110,26 +96,27 @@ class HomePage(act: MainActivity) : TabPage(act) {
         card.addView(metricsRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = Ui.dp(act, 14) })
-        col.addView(card)
 
-        primary = Ui.primary(act, "扫码连接电脑", 50).apply {
+        primary = Ui.primary(act, "扫描二维码", 50).apply {
             setOnClickListener { act.startScan() }
         }
-        col.addView(primary, LinearLayout.LayoutParams(
+        card.addView(primary, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(act, 50)
-        ).apply { topMargin = Ui.dp(act, 18) })
+        ).apply { topMargin = Ui.dp(act, 17) })
 
         // 只在「暂停中」出现：一键接上，其他时候不占版面
-        secondary = Ui.ghost(act, "继续投屏", 46).apply {
+        secondary = Ui.ghost(act, "继续投屏", 44).apply {
             visibility = View.GONE
             setOnClickListener { CastService.instance?.setPaused(false) }
         }
-        col.addView(secondary, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(act, 46)
+        card.addView(secondary, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(act, 44)
         ).apply { topMargin = Ui.dp(act, 9) })
 
+        col.addView(card)
+
         // ---------------------------------------------------------- 快捷操作
-        col.addView(sectionTitle("投屏中的快捷操作"), LinearLayout.LayoutParams(
+        col.addView(sectionTitle("快捷操作"), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
             topMargin = Ui.dp(act, 22)
@@ -137,9 +124,9 @@ class HomePage(act: MainActivity) : TabPage(act) {
         })
 
         val quickRow = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
-        quickRow.addView(quickButton("camera", "截图") { doScreenshot() }, quickLp(left = 0))
-        quickRow.addView(quickButton("loop", "横竖屏") { act.switchToLandscape() }, quickLp(left = 9))
-        quickRow.addView(quickButton("pause", "暂停投屏") { doPause() }, quickLp(left = 9))
+        quickRow.addView(quickButton("camera", "相机") { act.openPage("camera") }, quickLp(left = 0))
+        // 同一个位置按状态切换：投屏中显示「断开连接」，断开后显示「重连」。
+        quickRow.addView(quickButton("reconnect", "重新连接") { onDisconnectButton() }, quickLp(left = 9))
         col.addView(quickRow)
 
         // ---------------------------------------------------------- 附近电脑
@@ -153,6 +140,11 @@ class HomePage(act: MainActivity) : TabPage(act) {
         ).apply { rightMargin = Ui.dp(act, 8) })
         nearHead.addView(Ui.text(act, "附近的电脑", 14.5f, Ui.TEXT, true))
         nearHead.addView(LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }, LinearLayout.LayoutParams(0, 1, 1f))
+        nearHead.addView(Ui.text(act, "全部", 12f, Ui.ACCENT).apply {
+            isClickable = true
+            setOnClickListener { act.openPage("devices") }
+            setPadding(0, 0, Ui.dp(act, 12), 0)
+        })
         refreshIcon = IconView(act, "loop", 17, Ui.TEXT3).apply {
             isClickable = true
             setOnClickListener { scanNow(true) }
@@ -334,8 +326,21 @@ class HomePage(act: MainActivity) : TabPage(act) {
     override fun onTick() {
         val active = CastState.active
         val paused = CastState.paused
+        val phase = CastState.phase
+        val reconnecting = phase == CastState.Phase.RECONNECTING
+        val softDisconnected = CastService.instance?.isSoftDisconnected() == true
+        val online = (phase == CastState.Phase.ONLINE || active) && !softDisconnected
         when {
-            active && paused -> {
+            reconnecting -> {
+                statusChip.text = "重连中"
+                statusChip.setTextColor(Ui.ACCENT)
+                stateTitle.text = "正在重连 ${CastState.pcName.ifBlank { "电脑" }}"
+                stateSub.text = CastState.detail.ifBlank { "使用已保留的配对信息，不用重新扫码" }
+                dot.background?.let {
+                    (it as? android.graphics.drawable.GradientDrawable)?.setColor(Ui.ACCENT)
+                }
+            }
+            online && paused -> {
                 statusChip.text = "已暂停"
                 statusChip.setTextColor(Ui.ACCENT)
                 stateTitle.text = CastState.pcName.ifBlank { "已连接" } + " · 已暂停"
@@ -344,7 +349,7 @@ class HomePage(act: MainActivity) : TabPage(act) {
                     (it as? android.graphics.drawable.GradientDrawable)?.setColor(Ui.ACCENT)
                 }
             }
-            active -> {
+            online -> {
                 statusChip.text = "已连接"
                 statusChip.setTextColor(Ui.OK)
                 stateTitle.text = CastState.pcName.ifBlank { "已连接电脑" }
@@ -364,30 +369,37 @@ class HomePage(act: MainActivity) : TabPage(act) {
             }
         }
         if (!active) {
-            statusChip.text = CastState.status
-            if (CastState.status.contains("连接") && !CastState.detail.contains("还没")) {
+            // 断开、重连失败这类状态必须原样显示，不能再被“未连接”盖掉。
+            val status = CastState.status
+            statusChip.text = status
+            if (status.isNotBlank() && status != "未连接") {
                 statusChip.setTextColor(Ui.ACCENT)
-                stateTitle.text = CastState.status
+                stateTitle.text = status
                 stateSub.text = CastState.detail
             }
         }
 
-        metricsRow.visibility = if (active) View.VISIBLE else View.GONE
-        if (active) {
+        metricsRow.visibility = if (online && !reconnecting) View.VISIBLE else View.GONE
+        if (online) {
             resValue.text = if (CastState.width > 0) "${CastState.width}×${CastState.height}" else "—"
             fpsValue.text = if (CastState.fps > 0) "${CastState.fps} fps" else "—"
             latValue.text = if (CastState.latencyMs in 0..998) "${CastState.latencyMs} ms" else "—"
         }
 
-        primary.text = if (active) "重新扫码连接" else "扫码连接电脑"
+        primary.text = if (online) "重新扫码连接" else "扫描二维码"
         secondary.visibility = if (paused) View.VISIBLE else View.GONE
 
-        val pauseLabel = quick.getOrNull(2)?.getChildAt(1) as? TextView
-        pauseLabel?.text = if (paused) "继续投屏" else "暂停投屏"
-        (quick.getOrNull(2)?.getChildAt(0) as? IconView)?.let {
-            // 暂停中显示播放图标，提示"点一下继续"
-            it.visibility = View.VISIBLE
+        // 同一个按钮：投屏中显示并执行「断开连接」，断开后显示并执行「重连」。
+        val stateBox = quick.getOrNull(1)
+        val stateLabel = when {
+            reconnecting -> "重连中…"
+            online -> "断开连接"
+            CastState.standby -> "等待电脑投屏"
+            else -> "重新连接"
         }
+        (stateBox?.getChildAt(0) as? IconView)?.setIcon(if (online) "disconnect" else "reconnect")
+        (stateBox?.getChildAt(1) as? TextView)?.text = stateLabel
+        stateBox?.alpha = if (reconnecting) 0.55f else 1f
 
         // 权限红点：每次回到页面都会重新判断
         paintPermission(permControl, permControlState, isAccessibilityOn())
@@ -411,11 +423,27 @@ class HomePage(act: MainActivity) : TabPage(act) {
     }
 
     private fun isAccessibilityOn(): Boolean {
-        val expected = "$act.packageName/${ControlAccessibilityService::class.java.name}"
+        // 以系统实际启用的服务列表为准，兼容不同 ROM 把 short/full 组件名写进 Secure 设置。
+        val mgr = act.getSystemService(AccessibilityManager::class.java)
+        if (mgr != null) {
+            val on = mgr.getEnabledAccessibilityServiceList(
+                AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+            ).any { info ->
+                val si = info.resolveInfo?.serviceInfo ?: return@any false
+                si.packageName == act.packageName &&
+                    si.name.endsWith(".ControlAccessibilityService")
+            }
+            if (on) return true
+        }
+
         val enabled = Settings.Secure.getString(
             act.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ).orEmpty()
-        return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+        return enabled.split(':').any { item ->
+            val component = ComponentName.unflattenFromString(item) ?: return@any false
+            component.packageName == act.packageName &&
+                component.className.endsWith(".ControlAccessibilityService")
+        }
     }
 
     private fun isNotificationAccessOn(): Boolean {
@@ -464,16 +492,63 @@ class HomePage(act: MainActivity) : TabPage(act) {
     }
 
     // ------------------------------------------------------------------ 动作
-    private fun doScreenshot() {
-        val svc = CastService.instance
-        if (svc == null || !CastState.active) {
-            act.toast("连上电脑之后才能截图")
+    /** 快捷区同一个按钮：连接中是断开，断开后是重连。 */
+    private fun onDisconnectButton() {
+        if (CastState.standby) {
+            act.toast("已和电脑配对，请在电脑上点「投屏」")
             return
         }
-        act.toast("正在截图…")
-        svc.captureScreenshot { ok, msg ->
-            act.runOnUiThread { act.toast(msg) }
+        val svc = CastService.instance
+        if (svc?.isSoftDisconnected() == true) {
+            if (CastState.active) {
+                act.toast("正在重连，请稍等…")
+                return
+            }
+            doReconnect()
+            return
         }
+        if (CastState.active) doDisconnect() else doReconnect()
+    }
+
+    private fun doDisconnect() {
+        val svc = CastService.instance
+        if (svc == null || !CastState.active) {
+            act.toast("当前没有连接电脑")
+            return
+        }
+        if (svc.disconnectKeepPairing()) {
+            act.toast("已断开连接，配对信息已保留")
+        } else {
+            act.toast("断开失败，请再点一次")
+        }
+        onTick()
+    }
+
+    private fun doReconnect() {
+        val svc = CastService.instance
+        if (svc?.isSoftDisconnected() == true && CastState.active) {
+            act.toast("正在重连，请稍等…")
+            return
+        }
+        if (svc != null && CastState.active) {
+            act.toast("当前已经连接")
+            return
+        }
+        if (svc != null && svc.canReconnect()) {
+            act.toast("正在用已保留的配对信息重连…")
+            if (!svc.reconnect()) act.toast("暂时无法重连，请再点一次")
+            onTick()
+            return
+        }
+        // 服务已经退了（例如系统回收）：用本机记下的最近一台电脑直接连，
+        // 只需要系统录屏授权，不用再扫码。
+        val last = PhonePrefs.of(act).devices().firstOrNull()
+        if (last != null) {
+            act.toast("用上次的配对信息连接 ${last.name}…")
+            act.connectTo(last)
+            return
+        }
+        act.toast("还没有配对记录，请先扫码连接一次")
     }
 
     private fun doPause() {

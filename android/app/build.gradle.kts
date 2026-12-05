@@ -11,8 +11,8 @@ android {
         applicationId = "com.yingchuang.cast"
         minSdk = 29
         targetSdk = 34
-        versionCode = 37
-        versionName = "1.7.4"
+        versionCode = 41
+        versionName = "1.7.8"
     }
 
     // 签名配置必须先于 buildTypes 声明，Kotlin DSL 是即时求值的
@@ -49,6 +49,9 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.camera:camera-camera2:1.3.4")
+    implementation("androidx.camera:camera-lifecycle:1.3.4")
+    implementation("androidx.camera:camera-view:1.3.4")
     implementation("com.google.zxing:core:3.5.2")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }

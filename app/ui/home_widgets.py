@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QDialog,
@@ -76,10 +76,21 @@ class QuickCard(QAbstractButton):
                    Qt.AlignLeft | Qt.AlignVCenter, self._text)
 
         if self._lock:
-            p.setFont(_font(10))
-            p.setPen(QColor(TEXT3))
-            p.drawText(QRectF(self.width() - 96, 14, 82, 16),
-                       Qt.AlignRight | Qt.AlignVCenter, self._lock)
+            f = _font(11, 600)
+            p.setFont(f)
+            fm = QFontMetrics(f)
+            bw = fm.horizontalAdvance(self._lock) + 20
+            bh = 22
+            pill = QRectF(self.width() - 14 - bw, 12, bw, bh)
+            fill = QColor(ACCENT)
+            fill.setAlpha(48)
+            p.setBrush(fill)
+            edge = QColor(ACCENT)
+            edge.setAlpha(180)
+            p.setPen(QPen(edge, 1))
+            p.drawRoundedRect(pill, bh / 2, bh / 2)
+            p.setPen(QColor(ACCENT))
+            p.drawText(pill, Qt.AlignCenter, self._lock)
 
 
 class ToggleTile(QAbstractButton):
@@ -208,7 +219,7 @@ class GuideDialog(QDialog):
             ("flashlight", "手电筒", "等待手机端支持，当前版本未接入", "未接入", "off"),
         )),
         ("相机与输入", (
-            ("camera", "接续相机 / 作为摄像头", "连接手机后，手机后台采集，电脑直接出画面", "连接后", "neutral"),
+            ("camera", "接续相机 / 作为摄像头", "手机 App 打开后，电脑一键切到手机相机页；「手机作为摄像头」目前是电脑窗口预览，系统虚拟摄像头开发中", "需 App 已打开", "neutral"),
             ("keyboard", "在手机上输入", "连接手机；中文输入需安装输入法桥", "需输入法桥", "warn"),
         )),
         ("消息同步", (

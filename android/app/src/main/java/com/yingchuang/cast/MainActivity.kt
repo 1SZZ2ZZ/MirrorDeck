@@ -42,6 +42,9 @@ abstract class TabPage(val act: MainActivity) {
 class MainActivity : AppCompatActivity() {
 
     companion object {
+        /** 电脑端点「接续相机」时，打开 App 直接落到相机页。 */
+        const val EXTRA_OPEN_CAMERA = "com.yingchuang.cast.OPEN_CAMERA"
+
         /** 悬浮控件要回调"横竖屏切换""停止投屏"，同一个进程里直接拿当前界面。 */
         @Volatile
         var current: MainActivity? = null
@@ -65,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     private val tabItems = HashMap<String, LinearLayout>()
     private var currentKey = "home"
     private var lastPage = "home"
+    private var pendingOpenCamera = false
     private var pending: PairInfo? = null
     private var validatingBeacon = false
 
@@ -110,7 +114,7 @@ class MainActivity : AppCompatActivity() {
         }
         ContextCompat.startForegroundService(this, intent)
         CastState.update("正在连接 ${info.pcName}…", "画面通常 1～2 秒后出现在电脑上", true)
-        PhonePrefs.of(this).remember(info.host, info.port, info.pcName, info.code)
+        PhonePrefs.of(this).remember(info.host, info.port, info.pcName, info.code, info.token)
         if (PhonePrefs.of(this).floatWidget) FloatService.show(this)
     }
 
@@ -171,6 +175,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingOpenCamera = intent?.getBooleanExtra(EXTRA_OPEN_CAMERA, false) == true
         buildShell()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -208,8 +213,21 @@ class MainActivity : AppCompatActivity() {
         CastState.listener = stateListener
         CastState.metricsListener = metricsListener
         // 从系统权限框/相册回来，相机页要重新开预览
-        if (currentKey == "camera") pages["camera"]?.onShow()
+        if (pendingOpenCamera) {
+            pendingOpenCamera = false
+            openPage("camera")
+        } else if (currentKey == "camera") {
+            pages["camera"]?.onShow()
+        }
         dispatchTick()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_CAMERA, false)) {
+            if (foreground) openPage("camera") else pendingOpenCamera = true
+        }
     }
 
     override fun onPause() {
@@ -242,6 +260,10 @@ class MainActivity : AppCompatActivity() {
             goBackFromCamera()
             return
         }
+        if (currentKey == "params" || currentKey == "about" || currentKey == "help") {
+            openPage("settings")
+            return
+        }
         @Suppress("DEPRECATION")
         super.onBackPressed()
     }
@@ -264,7 +286,7 @@ class MainActivity : AppCompatActivity() {
 
         bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xF211151C.toInt())
+            setBackgroundColor(0xF20A0F14.toInt())
         }
         bottomBar.addView(View(this).apply { setBackgroundColor(0x1FFFFFFF) }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 1
@@ -285,9 +307,9 @@ class MainActivity : AppCompatActivity() {
 
         for ((key, label, icon) in listOf(
             Triple("home", "首页", "home"),
+            Triple("devices", "设备", "monitor"),
             Triple("files", "文件", "files"),
             Triple("settings", "设置", "settings"),
-            Triple("mine", "我的", "user"),
         )) {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -311,9 +333,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         pages["home"] = HomePage(this)
+        pages["devices"] = DevicesPage(this)
         pages["files"] = FilesPage(this)
         pages["settings"] = SettingsPage(this)
-        pages["mine"] = MinePage(this)
+        pages["params"] = ParamsPage(this)
+        pages["about"] = AboutPage(this)
+        // 权限与帮助从设置进入，不再占底部导航。
+        pages["help"] = MinePage(this)
         // 相机不是 Tab：从首页右上角进，进去后隐藏底栏做全屏取景
         pages["camera"] = CameraPage(this)
         for ((key, page) in pages) {
@@ -340,7 +366,8 @@ class MainActivity : AppCompatActivity() {
     private fun paintTabs() {
         for ((key, item) in tabItems) {
             val (icon, label) = item.tag as Pair<IconView, TextView>
-            val on = key == currentKey
+            val on = key == currentKey ||
+                (key == "settings" && (currentKey == "params" || currentKey == "about" || currentKey == "help"))
             icon.setColor(if (on) Ui.ACCENT else Ui.TEXT3)
             label.setTextColor(if (on) Ui.ACCENT else Ui.TEXT3)
             label.setTypeface(label.typeface, if (on) Typeface.BOLD else Typeface.NORMAL)
@@ -361,9 +388,30 @@ class MainActivity : AppCompatActivity() {
             page.view.parent?.let { (it as? View)?.visibility = if (shown) View.VISIBLE else View.GONE }
             if (shown) page.onShow()
         }
-        // 相机页要整块画面，不留底部导航
-        bottomBar.visibility = if (key == "camera") View.GONE else View.VISIBLE
+        // 相机/参数/关于/帮助是二级页，不留底部导航
+        bottomBar.visibility = if (key == "camera" || key == "params" || key == "about" || key == "help") {
+            View.GONE
+        } else {
+            View.VISIBLE
+        }
         paintTabs()
+    }
+
+    /** 电脑端点「接续相机」：App 已打开就直接切相机页，不在前台就等回到前台再切。 */
+    fun openCameraPageFromPc() {
+        if (foreground) {
+            pendingOpenCamera = false
+            openPage("camera")
+        } else {
+            pendingOpenCamera = true
+        }
+    }
+
+    /** 电脑端要拿摄像头做「手机作为摄像头」时，先让相机页让出 CameraX。 */
+    fun isCameraPageOpen(): Boolean = foreground && currentKey == "camera"
+
+    fun closeCameraPageForPc() {
+        if (currentKey == "camera") goBackFromCamera()
     }
 
     /** 相机左上角返回：回到进来之前那一页。 */
@@ -409,7 +457,7 @@ class MainActivity : AppCompatActivity() {
                 true
             }.getOrDefault(false)
             runOnUiThread {
-                if (ok) askConfirm(PairInfo(device.host, device.port, "", device.name, device.code))
+                if (ok) askConfirm(PairInfo(device.host, device.port, device.token, device.name, device.code))
                 else CastState.update(
                     "连不上 ${device.name}",
                     "电脑端要开着「无线配对」页；换了 Wi-Fi 的话重新扫一次码",
@@ -513,8 +561,9 @@ class MainActivity : AppCompatActivity() {
         val host = uri.getQueryParameter("h") ?: return null
         val port = uri.getQueryParameter("p")?.toIntOrNull() ?: 8788
         val token = uri.getQueryParameter("t") ?: return null
+        val code = uri.getQueryParameter("c").orEmpty()
         val name = uri.getQueryParameter("n") ?: "电脑"
-        return PairInfo(host, port, token, name, "")
+        return PairInfo(host, port, token, name, code)
     }
 
     private fun requestProjection(info: PairInfo) {

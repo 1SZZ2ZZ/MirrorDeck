@@ -26,7 +26,7 @@ class ScanOverlayView @JvmOverloads constructor(
         private const val SIDE_RATIO = 0.74f     // 取景框边长占屏宽
         private const val MAX_SIDE_RATIO = 0.52f // 不超过屏高的一半
         private const val CENTER_RATIO = 0.44f   // 取景框中心略高于视觉中心
-        private const val ACCENT = 0xFFE4A254.toInt()
+        private const val ACCENT = 0xFF5FC7D6.toInt()
 
         /** 取景框位置，供 Activity 摆放提示语。 */
         fun frameRect(w: Int, h: Int): RectF {
@@ -126,13 +126,13 @@ class ScanOverlayView @JvmOverloads constructor(
         val cx = frame.centerX()
         linePaint.shader = LinearGradient(
             cx - half, 0f, cx + half, 0f,
-            intArrayOf(0x00E4A254, ACCENT, ACCENT, 0x00E4A254),
+            intArrayOf(0x005FC7D6, ACCENT, ACCENT, 0x005FC7D6),
             floatArrayOf(0f, 0.18f, 0.82f, 1f),
             Shader.TileMode.CLAMP
         )
         glowPaint.shader = LinearGradient(
             cx - half, 0f, cx + half, 0f,
-            intArrayOf(0x00E4A254, 0x40E4A254, 0x40E4A254, 0x00E4A254),
+            intArrayOf(0x005FC7D6, 0x405FC7D6, 0x405FC7D6, 0x005FC7D6),
             floatArrayOf(0f, 0.18f, 0.82f, 1f),
             Shader.TileMode.CLAMP
         )

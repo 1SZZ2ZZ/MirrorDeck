@@ -37,9 +37,10 @@ class CameraStream(
 ) {
     companion object {
         private const val TAG = "CameraStream"
-        private const val TARGET_W = 1280
-        private const val TARGET_H = 720
-        private const val BITRATE = 4_000_000
+        private const val TARGET_W = 1920
+        private const val TARGET_H = 1080
+        // 1080p30 用 12 Mbps CBR：比原来的 720p/4 Mbps 清晰一档，普通 5GHz Wi-Fi 也扛得住。
+        private const val BITRATE = 12_000_000
         private const val FPS = 30
     }
 

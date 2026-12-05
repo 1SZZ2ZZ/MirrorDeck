@@ -1991,10 +1991,12 @@ class CastPage(QWidget):
         row = QHBoxLayout()
         row.setSpacing(10)
         self.cam_continue = QuickCard("camera", "接续相机")
-        self.cam_webcam = QuickCard("video", "手机作为摄像头")
-        self.cam_continue.setToolTip("把手机摄像头画面接到这台电脑（手机在后台采集，不用切 App）")
-        self.cam_webcam.setToolTip("把手机当成电脑摄像头：电脑上直接看手机镜头画面")
-        self.cam_continue.clicked.connect(lambda: self.app.start_phone_camera("back"))
+        self.cam_webcam = QuickCard("video", "手机作为摄像头", lock="开发中")
+        self.cam_continue.setToolTip("让已打开的手机 App 直接进入相机页，拍照保存在手机相册")
+        self.cam_webcam.setToolTip(
+            "电脑窗口预览可用；系统虚拟摄像头（Zoom / 微信 / OBS）正在开发中"
+        )
+        self.cam_continue.clicked.connect(self.app.open_phone_camera_page)
         self.cam_webcam.clicked.connect(lambda: self.app.start_phone_camera("back"))
         row.addWidget(self.cam_continue, 1)
         row.addWidget(self.cam_webcam, 1)

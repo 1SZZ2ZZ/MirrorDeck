@@ -46,6 +46,9 @@ class CastService : Service() {
         private const val TAG = "CastService"
         const val ACTION_START = "com.yingchuang.cast.START"
         const val ACTION_STOP = "com.yingchuang.cast.STOP"
+        /** 电脑端点了「投屏」：复用现有连接，只补一次录屏授权和编码器。 */
+        const val ACTION_START_PROJECTION = "com.yingchuang.cast.START_PROJECTION"
+        const val ACTION_REQUEST_PROJECTION = "com.yingchuang.cast.REQUEST_PROJECTION"
         const val EXTRA_HOST = "host"
         const val EXTRA_PORT = "port"
         const val EXTRA_TOKEN = "token"
@@ -54,7 +57,9 @@ class CastService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val CHANNEL_ID = "cast_channel"
+        const val REQUEST_CHANNEL_ID = "cast_request"
         const val NOTIF_ID = 1001
+        const val REQUEST_NOTIF_ID = 1002
 
         @Volatile
         var isRunning = false
@@ -106,6 +111,10 @@ class CastService : Service() {
 
     /** 会话代号：每次开始都 +1，旧线程看到代号变了就自行退出。 */
     private val session = java.util.concurrent.atomic.AtomicInteger(0)
+    /** 每条 TCP 连接一个代号：断开重连后，旧 socket 晚到的回调必须作废。 */
+    private val netGen = java.util.concurrent.atomic.AtomicInteger(0)
+    /** 重连请求序号：超时提示不能盖掉用户后来发起的新一次重连。 */
+    private val reconnectSeq = java.util.concurrent.atomic.AtomicInteger(0)
     private var closing = false
     private var pendingConfig: JSONObject? = null
     /** 拿到录屏授权后先等电脑的画质配置，避免先用旧尺寸起编码器再重建。 */
@@ -120,6 +129,9 @@ class CastService : Service() {
     private var curCode = ""
     private var curPcName = "电脑"
     private var reconnects = 0
+    /** 用户点了「断开连接」：只断链路，保留录屏授权和配对信息，重连不用重新扫码。 */
+    @Volatile
+    private var softDisconnected = false
 
     @Volatile
     private var videoFrames = 0L
@@ -343,6 +355,17 @@ class CastService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_START_PROJECTION -> {
+                val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
+                @Suppress("DEPRECATION")
+                val data: Intent? = intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+                if (resultCode != 0 && data != null && isRunning && !closing) {
+                    // 电脑端点「投屏」后，手机在系统弹窗里点了允许：
+                    // 不复用新连接，直接在现有会话上起编码器，避免 PC 端再握手一次。
+                    startProjection(resultCode, data, session.get())
+                }
+                return START_STICKY
+            }
             else -> {
                 val host = intent?.getStringExtra(EXTRA_HOST)
                 val token = intent?.getStringExtra(EXTRA_TOKEN) ?: ""
@@ -392,6 +415,7 @@ class CastService : Service() {
         val mySession = session.incrementAndGet()
         isRunning = true
         closing = false
+        softDisconnected = false
         pendingConfig = null
         reconnects = 0
         videoFrames = 0
@@ -410,37 +434,57 @@ class CastService : Service() {
         CastState.setLatency(-1)
         acquireWakeLock()
         startRotationWatch(mySession)
+        CastState.setPhase(CastState.Phase.CONNECTING)
         CastState.update("正在连接 $pcName…", "$host:$port · 等待电脑响应")
         Thread({ connectAndRun(mySession, resultCode, data, startProjection = true) }, "cast-connect").start()
     }
 
-    private fun buildListener(mySession: Int) = object : NetClient.Listener {
-        override fun onJson(msg: JSONObject) = handleMessage(msg)
+    private fun buildListener(mySession: Int, connGen: Int) = object : NetClient.Listener {
+        private fun stale(): Boolean = connGen != netGen.get()
+
+        override fun onJson(msg: JSONObject) {
+            if (stale()) return
+            handleMessage(msg)
+        }
 
         override fun onFileFrame(data: ByteArray) {
+            if (stale()) return
             fileReceiver?.onFrame(data)
         }
 
         override fun onPcAudio(data: ByteArray) {
+            if (stale()) return
             pcAudio?.feed(data)
         }
 
         override fun onDisconnected(reason: String) {
-            if (closing || session.get() != mySession) return
+            // 旧 socket 的断开回调可能比新连接晚到；不拦住就会把刚重连好的会话拆掉。
+            if (stale() || closing || softDisconnected || session.get() != mySession) return
             Log.i(TAG, "disconnected: $reason")
             pcAudio?.stop(); pcAudio = null
             mainHandler.post {
-                if (closing || session.get() != mySession) return@post
+                if (stale() || closing || softDisconnected || session.get() != mySession) return@post
                 if (projection != null && reconnects < 2 && PhonePrefs.of(this@CastService).autoReconnect) {
                     // 编码器还在跑，只是链路断了：直接重连，不用重新授权录屏
                     reconnects++
                     audio?.stop()
                     audio = null
+                    CastState.setPhase(CastState.Phase.RECONNECTING)
                     CastState.update("连接中断，正在重连…", "$reason · 第 $reconnects 次", true)
                     Thread({
                         Thread.sleep(800)
                         if (!closing && session.get() == mySession) {
-                            connectAndRun(mySession, 0, null, startProjection = false)
+                            // 自动重连失败也要保留会话：电脑端可能只是退出了，
+                            // 手机端要停在「重新连接」，而不是把服务一起收掉。
+                            connectAndRun(
+                                mySession,
+                                0,
+                                null,
+                                startProjection = false,
+                                keepOnFail = true,
+                                connectAttempts = 2,
+                                connectTimeoutMs = 2500,
+                            )
                         }
                     }, "cast-reconnect").start()
                 } else {
@@ -452,12 +496,22 @@ class CastService : Service() {
         }
     }
 
-    private fun connectAndRun(mySession: Int, resultCode: Int, data: Intent?, startProjection: Boolean) {
-        val client = NetClient(buildListener(mySession))
+    private fun connectAndRun(
+        mySession: Int,
+        resultCode: Int,
+        data: Intent?,
+        startProjection: Boolean,
+        keepOnFail: Boolean = false,
+        connectAttempts: Int = 3,
+        connectTimeoutMs: Int = 5000,
+    ) {
+        // 每次连接都换一代；旧 socket 的 onDisconnected/onJson 不会再影响新会话。
+        val connGen = netGen.incrementAndGet()
+        val client = NetClient(buildListener(mySession, connGen))
         var ok = false
-        for (attempt in 1..3) {
-            if (closing || session.get() != mySession) return
-            if (client.connect(curHost, curPort, 5000)) {
+        for (attempt in 1..connectAttempts) {
+            if (closing || session.get() != mySession || connGen != netGen.get()) return
+            if (client.connect(curHost, curPort, connectTimeoutMs)) {
                 ok = true
                 break
             }
@@ -469,6 +523,16 @@ class CastService : Service() {
             }
         }
         if (!ok) {
+            if (keepOnFail) {
+                // 这是用户点「重连」失败的：别把录屏授权和配对信息一起收掉，
+                // 留在断开的界面上，用户可以再点一次重连。
+                softDisconnected = true
+                reconnectSeq.incrementAndGet()
+                CastState.setPhase(CastState.Phase.OFFLINE)
+                CastState.update("重连失败", "电脑端「无线配对」页还开着吗？配对信息已保留，可再点「重连」", false)
+                updateNotification("重连失败 · 配对信息已保留，可再试")
+                return
+            }
             CastState.update("连不上电脑", "确认手机和电脑在同一个 Wi-Fi，电脑端「无线配对」页要开着")
             notify("连不上电脑 $curHost:$curPort")
             mainHandler.post {
@@ -479,11 +543,12 @@ class CastService : Service() {
             }
             return
         }
-        if (closing || session.get() != mySession) {
+        if (closing || session.get() != mySession || connGen != netGen.get()) {
             client.close()
             return
         }
         net = client
+        softDisconnected = false
         // 已经连上电脑了，把攒着的手机通知补发过去，之后来一条推一条
         NotificationBridge.attach { sendJsonBg(it) }
         client.sendJson(JSONObject().apply {
@@ -503,14 +568,29 @@ class CastService : Service() {
         updateNotification("已连接 $curPcName")
         startHeartbeat(mySession)
         startStats(mySession)
+        if (!startProjection) {
+            // 网络临时断开后的重连：告诉 PC 是恢复，不是新开一次授权。
+            sendJsonBg(JSONObject().put("t", "reconnect"))
+        }
         if (startProjection && data != null) {
             mainHandler.post {
                 if (session.get() == mySession) startProjection(resultCode, data, mySession)
             }
         } else {
-            // 重连：编码器还在，只要把音频接回来并把参数再报一次
+            // 重连：录屏授权和配对信息还在。断开期间编码器可能被系统收走，
+            // 或输出缓冲已经停住；直接重建编码器，别赌“旧编码器还能继续吐帧”。
             mainHandler.post {
                 if (closing || session.get() != mySession) return@post
+                stopVideo()
+                if (!startVideo()) {
+                    softDisconnected = true
+                    reconnectSeq.incrementAndGet()
+                    net?.close()
+                    net = null
+                    CastState.update("重连失败", "画面编码器没有启动起来，配对信息已保留，可再点「重连」", false)
+                    updateNotification("重连失败 · 可再试")
+                    return@post
+                }
                 if (audio == null) startAudio()
                 sendJsonBg(JSONObject().apply {
                     put("t", "start")
@@ -518,7 +598,9 @@ class CastService : Service() {
                     put("h", outH)
                     put("codec", codecName)
                 })
-                CastState.update("已重新连上 $curPcName", "继续投屏", true)
+                updateNotification("正在投屏 $outW×$outH · ${codecName.uppercase()}")
+                CastState.setPhase(CastState.Phase.ONLINE)
+                CastState.update("已重新连上 $curPcName", "画面已接续 · $outW×$outH · ${codecName.uppercase()}", true)
             }
         }
     }
@@ -546,7 +628,7 @@ class CastService : Service() {
         Thread({
             var last = 0L
             var lastStat = System.currentTimeMillis()
-            while (!closing && session.get() == mySession) {
+            while (!closing && !softDisconnected && session.get() == mySession) {
                 try {
                     Thread.sleep(500)
                 } catch (e: InterruptedException) {
@@ -580,7 +662,7 @@ class CastService : Service() {
                 lastStat = now
                 val mb = videoBytes / (1024 * 1024)
                 mainHandler.post {
-                    if (closing || session.get() != mySession) return@post
+                    if (closing || softDisconnected || session.get() != mySession) return@post
                     CastState.metrics(delta, outW, outH, paused)
                     if (paused) {
                         // 暂停时不改写状态文案，恢复时再回到"正在投屏"
@@ -598,8 +680,18 @@ class CastService : Service() {
         }, "cast-stats").apply { isDaemon = true; start() }
     }
 
-    private fun startProjection(resultCode: Int, data: Intent, mySession: Int) {
-        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+    /** 电脑端点「投屏」：已授权就直接起编码器，没授权就在手机通知栏要一次录屏权限。 */
+    private fun handlePcProjectRequest() {
+        if (closing || softDisconnected) return
+        if (encoder != null || preparing) return
+        if (projection != null) {
+            beginVideoAfterConfig()
+            return
+        }
+        showProjectionRequestNotification()
+    }
+
+    private fun startProjection(resultCode: Int, data: Intent, mySession: Int) {        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val proj = try {
             mgr.getMediaProjection(resultCode, data)
         } catch (e: Exception) {
@@ -626,6 +718,9 @@ class CastService : Service() {
         // 电脑端在 hello 之后会立刻下发清晰度配置。先等一小会儿再起编码器：
         // 之前先用旧尺寸起一次、收到 config 再停掉重建，用户看到的就是
         // "刚连上画面卡住一两秒，然后才正常"。
+        // 音频不依赖视频编码器，先起采音：否则要等 startVideo() 建完编码器
+        // 才开始采，刚投上屏的短视频前一两秒就是没声的。
+        startAudio()
         preparing = true
         mainHandler.postDelayed({ beginVideoAfterConfig() }, 350)
     }
@@ -640,8 +735,13 @@ class CastService : Service() {
             pendingConfig = null
             applyConfigValues(cfg)
         }
-        if (!startVideo()) return
-        startAudio()
+        if (!startVideo()) {
+            audio?.stop()
+            audio = null
+            CastState.setPhase(CastState.Phase.OFFLINE)
+            return
+        }
+        if (audio == null) startAudio()
         sendJsonBg(JSONObject().apply {
             put("t", "start")
             put("w", outW)
@@ -649,6 +749,7 @@ class CastService : Service() {
             put("codec", codecName)
         })
         updateNotification("正在投屏 $outW×$outH · ${codecName.uppercase()}")
+        CastState.setPhase(CastState.Phase.ONLINE)
         CastState.update("正在投屏", "$outW×$outH · ${codecName.uppercase()} · ${fps}fps")
     }
 
@@ -888,7 +989,11 @@ class CastService : Service() {
                             val keyframe = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                             // 暂停、传文件、链路恢复期：这一帧直接丢，但仍要走 releaseOutputBuffer，
                             // 否则编码器的输出缓冲会被占满、整条流水线一起卡死。
-                            if (paused || transferring || SystemClock.elapsedRealtime() < linkBusyUntil) {
+                            if (softDisconnected) {
+                                // 用户主动断开：编码器先留着，帧全部丢掉，重连时再要关键帧。
+                                droppedFrames++
+                                dropUntilKeyframe = true
+                            } else if (paused || transferring || SystemClock.elapsedRealtime() < linkBusyUntil) {
                                 droppedFrames++
                                 dropUntilKeyframe = true
                                 requestSyncFrame(codec)
@@ -951,7 +1056,7 @@ class CastService : Service() {
                 videoQueue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
             }.getOrNull() ?: continue
             if (!pumping.get()) break
-            if (paused || transferring || SystemClock.elapsedRealtime() < linkBusyUntil) {
+            if (softDisconnected || paused || transferring || SystemClock.elapsedRealtime() < linkBusyUntil) {
                 droppedFrames++
                 continue
             }
@@ -1000,9 +1105,13 @@ class CastService : Service() {
         }
         val proj = projection ?: return
         val client = net ?: return
+        // 刚投上屏时这里已经起过一次；beginVideoAfterConfig 再调时不要
+        // 把正在采的音轨停掉重来，否则会再抖出一小段无声。
+        if (audio != null) return
         if (!phoneLocalAudio) mutePhoneForCast()
         audio?.stop()
-        audio = AudioCapture(client, { proj }, { audioAllowed() }).also { it.start() }
+        val cap = AudioCapture(client, { proj }, { audioAllowed() })
+        audio = if (cap.start()) cap else null
     }
 
     /**
@@ -1273,6 +1382,7 @@ class CastService : Service() {
                     }, 300)
                 }
             }
+            "project" -> mainHandler.post { handlePcProjectRequest() }
             "keyframe" -> requestSyncFrame(encoder)
             "reboot-encoder" -> {
                 // 电脑端发现画面停了（心跳还在、视频帧不来），让这边重开一次编码器。
@@ -1347,8 +1457,15 @@ class CastService : Service() {
             "pc-audio" -> setPcAudio(msg.optBoolean("on", false))
             "phone-audio" -> setPhoneLocalAudio(msg.optBoolean("on", false))
             "bye" -> {
+                // 电脑端主动断开：这次镜像会话结束，释放录屏授权。
+                // 网络临时断开走不到这里，会在 onDisconnected 里保留会话。
                 teardown(notifyPc = false)
-                CastState.update("电脑端已断开", "投屏结束", false)
+                CastState.setPhase(CastState.Phase.OFFLINE)
+                CastState.update(
+                    "电脑端已断开",
+                    "点「重新连接」会重新发起一次投屏",
+                    false,
+                )
                 stopSelf()
             }
             "pong" -> {
@@ -1382,6 +1499,7 @@ class CastService : Service() {
             val reply = try {
                 when (act) {
                     "status" -> PhoneControls.status(this)
+                    "camera-page" -> CameraLauncher.open(this)
                     "torch" -> PhoneControls.torch(this, msg.optBoolean("on"))
                     "dnd" -> PhoneControls.setDnd(this, msg.optBoolean("on"))
                     "ring" -> {
@@ -1572,6 +1690,96 @@ class CastService : Service() {
     fun togglePaused(): Boolean {
         setPaused(!paused)
         return paused
+    }
+
+    // ---------------------------------------------------- 断开 / 免扫码重连
+    /** 断开电脑连接，但保留录屏授权和 curHost/curPort/curCode，重连不用再扫码。 */
+    fun disconnectKeepPairing(): Boolean {
+        if (closing) return false
+        if (softDisconnected) return false
+        softDisconnected = true
+        reconnectSeq.incrementAndGet()
+        paused = false
+        CastState.paused = false
+        audio?.stop()
+        audio = null
+        pcAudio?.stop()
+        pcAudio = null
+        runCatching {
+            ioExec.submit { runCatching { net?.sendJson(JSONObject().put("t", "bye")) } }
+                .get(350, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+        netGen.incrementAndGet()
+        net?.close()
+        net = null
+        releaseWakeLock()
+        updateNotification("已断开 · 配对信息已保留，可重连")
+        CastState.setPhase(CastState.Phase.OFFLINE)
+        CastState.update(
+            "已断开连接",
+            "已保留与 ${curPcName.ifBlank { "这台电脑" }} 的配对信息，点「重连」直接接上",
+            false,
+        )
+        return true
+    }
+
+    /** 服务还在、录屏授权还在时，直接用保留的地址/口令重连。 */
+    fun canReconnect(): Boolean = softDisconnected && projection != null && curHost.isNotBlank()
+
+    fun isSoftDisconnected(): Boolean = softDisconnected
+
+    fun isConnected(): Boolean = net != null && !softDisconnected && !closing
+
+    /** 给电脑端发来的「投屏」请求用：当前这条会话的配对信息。 */
+    fun currentPairInfo(): MainActivity.PairInfo? {
+        if (curHost.isBlank()) return null
+        return MainActivity.PairInfo(curHost, curPort, curToken, curPcName, curCode)
+    }
+
+    fun reconnect(): Boolean {
+        if (!canReconnect()) return false
+        paused = false
+        CastState.paused = false
+        acquireWakeLock()
+        videoQueue.clear()
+        val seq = reconnectSeq.incrementAndGet()
+        val mySession = session.get()
+        CastState.setPhase(CastState.Phase.RECONNECTING)
+        CastState.update("正在重连 $curPcName…", "$curHost:$curPort · 使用已保留的配对信息", true)
+        updateNotification("正在重连 $curPcName…")
+        // 给用户一个明确的兜底：连接线程卡住或电脑端没响应，也不能一直停在“重连中”。
+        mainHandler.postDelayed({
+            if (seq == reconnectSeq.get() && !closing && softDisconnected) {
+                CastState.setPhase(CastState.Phase.OFFLINE)
+                CastState.update("重连超时", "电脑端没有响应。配对信息还在，确认电脑端开着后再点「重连」", false)
+                updateNotification("重连超时 · 可再试")
+            }
+        }, 8000)
+        Thread({
+            runCatching {
+                connectAndRun(
+                    mySession,
+                    0,
+                    null,
+                    startProjection = false,
+                    keepOnFail = true,
+                    connectAttempts = 2,
+                    connectTimeoutMs = 2500,
+                )
+            }.onFailure { e ->
+                // 连接线程里任何没兜住的异常，都不能让界面永远停在“正在重连中”。
+                softDisconnected = true
+                reconnectSeq.incrementAndGet()
+                CastState.setPhase(CastState.Phase.OFFLINE)
+                CastState.update(
+                    "重连失败",
+                    "重连异常：${e.message ?: e.javaClass.simpleName}。配对信息已保留，可再试",
+                    false,
+                )
+                updateNotification("重连失败 · 可再试")
+            }
+        }, "cast-reconnect").start()
+        return true
     }
 
     /** 用第二个虚拟显示抓一帧原尺寸画面存进相册，不动正在跑的编码器。 */
@@ -1833,6 +2041,11 @@ class CastService : Service() {
             val ch = NotificationChannel(CHANNEL_ID, "投屏服务", NotificationManager.IMPORTANCE_LOW)
             ch.description = "保持投屏连接"
             mgr.createNotificationChannel(ch)
+            val req = NotificationChannel(
+                REQUEST_CHANNEL_ID, "投屏请求", NotificationManager.IMPORTANCE_HIGH
+            )
+            req.description = "电脑端请求手机共享屏幕时提醒你"
+            mgr.createNotificationChannel(req)
         }
     }
 
@@ -1858,6 +2071,36 @@ class CastService : Service() {
     private fun updateNotification(text: String) {
         val mgr = getSystemService(NotificationManager::class.java)
         mgr.notify(NOTIF_ID, buildNotification(text))
+    }
+
+    /** 电脑端点「投屏」时，手机端的授权入口。 */
+    private fun showProjectionRequestNotification() {
+        val open = PendingIntent.getActivity(
+            this,
+            REQUEST_NOTIF_ID,
+            Intent(this, MainActivity::class.java)
+                .setAction(ACTION_REQUEST_PROJECTION)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = Notification.Builder(this, REQUEST_CHANNEL_ID)
+            .setContentTitle("电脑请求投屏")
+            .setContentText("点这里，在系统弹窗里允许共享屏幕")
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .setPriority(Notification.PRIORITY_HIGH)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(REQUEST_NOTIF_ID, notif)
+        CastState.update("电脑请求投屏", "在手机弹窗里点「允许」即可开始", false)
+        // 如果 App 刚好在前台，直接把授权页拉起来；后台被系统拦住也无妨，通知还在。
+        runCatching {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .setAction(ACTION_REQUEST_PROJECTION)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            )
+        }
     }
 
     private fun notify(text: String) {
@@ -1886,7 +2129,11 @@ class CastService : Service() {
     private fun teardown(notifyPc: Boolean) {
         if (closing) return
         closing = true
+        netGen.incrementAndGet()
+        reconnectSeq.incrementAndGet()
+        CastState.setPhase(CastState.Phase.OFFLINE)
         paused = false
+        softDisconnected = false
         transferring = false
         isRunning = false
         NotificationBridge.detach()
@@ -1922,11 +2169,22 @@ class CastService : Service() {
 
 /** 手机端会话状态，供界面实时显示（服务线程写，主线程读）。 */
 object CastState {
+    /** 参考 NectarLink 的 LinkState：离线 / 正在连接 / 在线 / 重连中。 */
+    enum class Phase { OFFLINE, CONNECTING, ONLINE, RECONNECTING }
+
     /** 状态回调用主线程——服务里的重连线程也会 update，直接碰 View 会闪退。 */
     private val uiHandler = Handler(Looper.getMainLooper())
 
     private fun onUi(r: Runnable) {
         if (Looper.myLooper() == Looper.getMainLooper()) r.run() else uiHandler.post(r)
+    }
+
+    @Volatile
+    var phase: Phase = Phase.OFFLINE
+        private set
+
+    fun setPhase(p: Phase) {
+        phase = p
     }
 
     @Volatile
@@ -1938,6 +2196,15 @@ object CastState {
     @Volatile
     var active: Boolean = false
         private set
+
+    /** 只完成配对、等电脑点「投屏」；此时首页不该把按钮说成“重新连接”。 */
+    @Volatile
+    var standby: Boolean = false
+        private set
+
+    fun setStandby(value: Boolean) {
+        standby = value
+    }
 
     /** 首页三件套：分辨率、帧率、延迟。延迟是 ping 往返的一半，够用且真实。 */
     @Volatile
@@ -1979,7 +2246,10 @@ object CastState {
     fun update(s: String, d: String, a: Boolean = true) {
         status = s
         detail = d
-        active = a
+        // 软断开后，心跳/统计/延迟任务还可能晚到一条 update；不能让它把首页
+        // 又改回「已连接」，否则按钮会一直停在「断开连接」。
+        active = a && CastService.instance?.isSoftDisconnected() != true
+        standby = false
         val l = listener
         onUi { l?.invoke(s, d, a); metricsListener?.invoke() }
     }
@@ -2000,20 +2270,33 @@ object CastState {
     fun reset() = update("未连接", "在电脑上打开「MirrorDeck」→「配对」，手机扫码或点「附近的电脑」", false)
 }
 
-/** AudioPlaybackCapture → AAC(ADTS)，抓的是播放流，静音不影响。 */
+/**
+ * AudioPlaybackCapture → 48 kHz / 16-bit / 双声道 PCM，每包 10ms。
+ *
+ * 照参考项目 NectarLink 的 SoundCapture 做：手机端不再压缩成 AAC，直接把
+ * PCM 小包发到电脑，由电脑端的小抖动缓冲播放。AAC 编码器本身会攒帧，
+ * 切到下一个视频时上一段声音会跟着延迟一起留下来；PCM 10ms 一包没有这层
+ * 编码缓冲，电脑端再把积压裁到几十毫秒，旧声音就不会拖到下一个视频。
+ */
 private class AudioCapture(
     private val net: NetClient,
     private val projProvider: () -> MediaProjection?,
     /** 手机静音且用户关掉了"静音也出声"时，音频只读不发。 */
     private val allowed: () -> Boolean = { true },
 ) {
+    companion object {
+        private const val RATE = 48000
+        private const val CHANNELS = 2
+        private const val PACKET_MS = 10
+        private const val PACKET_BYTES = RATE / 1000 * PACKET_MS * 2 * CHANNELS
+    }
+
     private var record: AudioRecord? = null
-    private var encoder: MediaCodec? = null
     private val running = AtomicBoolean(false)
     private var thread: Thread? = null
 
-    fun start() {
-        val proj = projProvider() ?: return
+    fun start(): Boolean {
+        val proj = projProvider() ?: return false
         try {
             val config = AudioPlaybackCaptureConfiguration.Builder(proj)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -2022,43 +2305,49 @@ private class AudioCapture(
                 .build()
             val format = AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(48000)
+                .setSampleRate(RATE)
                 .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                 .build()
             val minBuf = AudioRecord.getMinBufferSize(
-                48000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(8192)
+                RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT
+            )
             record = AudioRecord.Builder()
                 .setAudioFormat(format)
-                // 采集缓冲只留一帧多一点：原来 minBuf*2 会在系统里先攒 80ms 左右，
-                // 刷短视频时这段延迟会跟着画面一起变成「上一段声音」。
-                .setBufferSizeInBytes(minBuf)
+                // 和参考项目一样留 80ms 的采集缓冲：太小会断音，太大又会把
+                // 上一段声音拖过来；PCM 包本身只有 10ms，80ms 足够抗抖动。
+                .setBufferSizeInBytes(maxOf(minBuf, PACKET_BYTES * 8))
                 .setAudioPlaybackCaptureConfig(config)
                 .build()
-            val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 48000, 2).apply {
-                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, 128000)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
-            }
-            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-            encoder?.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoder?.start()
             record?.startRecording()
             if (record?.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 Log.w("AudioCapture", "record not started, state=${record?.recordingState}")
+                return false
             }
         } catch (e: Exception) {
             Log.w("AudioCapture", "start failed", e)
-            return
+            return false
         }
         running.set(true)
-        thread = Thread({ pump() }, "audio-pump").apply { isDaemon = true; start() }
+        thread = Thread({ pump() }, "audio-pump").apply {
+            isDaemon = true
+            start()
+        }
+        return true
     }
 
     private fun pump() {
-        val pcm = ByteArray(4096)
-        val info = MediaCodec.BufferInfo()
-        val enc = encoder ?: return
+        // 采音比普通后台线程更吃时序，和参考项目一样提到最高优先级。
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+        val pcm = ByteArray(PACKET_BYTES)
+        // 先告诉电脑端接下来是 PCM；旧版电脑不认这条消息，仍会把音频当 AAC，
+        // 所以新手机要配新电脑。新版电脑收到后切到 PCM 抖动缓冲。
+        net.sendJson(org.json.JSONObject().apply {
+            put("t", "audio_cfg")
+            put("codec", "pcm")
+            put("rate", RATE)
+            put("ch", CHANNELS)
+            put("packet_ms", PACKET_MS)
+        })
         while (running.get()) {
             val n = try {
                 record?.read(pcm, 0, pcm.size) ?: -1
@@ -2067,44 +2356,8 @@ private class AudioCapture(
             }
             if (n <= 0) continue
             if (!allowed()) continue
-            try {
-                val inIndex = enc.dequeueInputBuffer(10_000)
-                if (inIndex >= 0) {
-                    val buf = enc.getInputBuffer(inIndex) ?: continue
-                    buf.clear()
-                    buf.put(pcm, 0, n)
-                    enc.queueInputBuffer(inIndex, 0, n, System.nanoTime() / 1000, 0)
-                }
-                while (true) {
-                    val outIndex = enc.dequeueOutputBuffer(info, 0)
-                    if (outIndex < 0) break
-                    val outBuf = enc.getOutputBuffer(outIndex)
-                    if (outBuf != null && info.size > 0) {
-                        val frame = ByteArray(info.size + 7)
-                        outBuf.position(info.offset)
-                        outBuf.get(frame, 7, info.size)
-                        writeAdts(frame, info.size)
-                        net.sendAudio(frame, 0, info.size + 7)
-                    }
-                    enc.releaseOutputBuffer(outIndex, false)
-                }
-            } catch (e: Exception) {
-                Log.w("AudioCapture", "pump error", e)
-                break
-            }
+            net.sendAudio(pcm, 0, n)
         }
-    }
-
-    /** 补一个 7 字节 ADTS 头，PC 端 ffmpeg 才能按 aac 解。 */
-    private fun writeAdts(buf: ByteArray, payloadLen: Int) {
-        val frameLen = payloadLen + 7
-        buf[0] = 0xFF.toByte()
-        buf[1] = 0xF1.toByte()
-        buf[2] = ((1 shl 6) or (3 shl 2) or (0)).toByte() // AAC-LC, 48kHz, 双声道高位
-        buf[3] = (((2 and 3) shl 6) or ((frameLen shr 11) and 0x03)).toByte()
-        buf[4] = ((frameLen shr 3) and 0xFF).toByte()
-        buf[5] = (((frameLen and 0x07) shl 5) or 0x1F).toByte()
-        buf[6] = 0xFC.toByte()
     }
 
     fun stop() {
@@ -2114,8 +2367,5 @@ private class AudioCapture(
         runCatching { record?.stop() }
         runCatching { record?.release() }
         record = null
-        runCatching { encoder?.stop() }
-        runCatching { encoder?.release() }
-        encoder = null
     }
 }
